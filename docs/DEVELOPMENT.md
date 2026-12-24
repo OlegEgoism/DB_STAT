@@ -18,7 +18,7 @@ docker run -d --name db-stat --restart unless-stopped -p 8000:8000 \
 
 - Замените `Europe/Minsk` на свой часовой пояс.
 - Случайные строки: `openssl rand -hex 32`. Сохраните их: без того же `DB_CONNECTION_ENCRYPTION_KEY` сохранённые пароли подключений не расшифруются.
-- Без `INITIAL_ADMIN_PASSWORD` пароль администратора будет `admin`. Не оставляйте его.
+- Без `INITIAL_ADMIN_PASSWORD` приложение придумает пароль администратора и один раз покажет его в `docker logs`.
 - Данные хранятся в томе `db-stat-data`. Без `-v` они лежат в анонимном томе, который при `--rm` удаляется вместе с контейнером.
 - Откройте http://localhost:8000 и войдите под логином `admin` (или значением `INITIAL_ADMIN_LOGIN`).
 - Миграции и недостающие индексы контейнер применяет сам при каждом старте.
@@ -56,7 +56,10 @@ docker start db-stat
 ## Частые проблемы
 
 - **Страница не открывается.** Проверьте `docker logs db-stat`. Если порт 8000 занят, используйте `-p 8080:8000`.
-- **Вход по IP сервера.** Добавьте в команду `docker run` (контейнер придётся пересоздать): `-e ALLOWED_HOSTS=<ip>,localhost -e CSRF_TRUSTED_ORIGINS=http://<ip>:8000`.
+- **Остановка во время VACUUM или отчёта.** По умолчанию Docker ждёт 10 секунд. Дайте задаче больше времени: `docker stop -t 40 db-stat`. Прерванная задача запустится заново после старта, а её прошлый запуск на сервере БД будет завершён.
+- **«Не видны чужие запросы».** Роли подключения нужны права на статистику: `GRANT pg_monitor TO <роль>;` (PostgreSQL 10+, Greenplum/Greengage 7). На более старых версиях чужие запросы видит только суперпользователь.
+- **PgBouncer.** Подключение через него работает, в том числе с `pool_mode = transaction`: таймауты приложение задаёт внутри каждой транзакции. Длительность VACUUM тогда ограничивает само приложение, а предел ожидания блокировки не действует, поэтому для обслуживания надёжнее прямое подключение.
+- **Вход по IP сервера.** Добавьте в команду `docker run` (контейнер придётся пересоздать): `-e ALLOWED_HOSTS=<ip>,localhost,127.0.0.1 -e CSRF_TRUSTED_ORIGINS=http://<ip>:8000`.
 - **База на этом же компьютере.** В подключении укажите `localhost`: приложение заменит его на адрес хоста (`LOCALHOST_DB_HOST`, в образе это `host.docker.internal`). Адрес `127.0.0.1` внутри контейнера означает сам контейнер.
 - **Ошибка 503 «Превышен лимит соединений с целевой БД».** См. «Бюджет соединений» ниже.
 
@@ -68,19 +71,21 @@ docker start db-stat
 |---|---|---|
 | `SECRET_KEY` | небезопасная строка | Всегда задавайте свой ключ |
 | `DB_CONNECTION_ENCRYPTION_KEY` | равен `SECRET_KEY` | Задайте отдельно до сохранения первого подключения |
-| `INITIAL_ADMIN_PASSWORD` | `admin` | Задайте при первом запуске |
+| `INITIAL_ADMIN_PASSWORD` | случайный (при `DEBUG=True` — `admin`) | Задайте при первом запуске |
 | `INITIAL_ADMIN_LOGIN`, `INITIAL_ADMIN_EMAIL` | `admin`, `admin@example.com` | Если нужны другие значения |
 | `TIME_ZONE` | `Europe/Minsk` | Задайте свой часовой пояс: без него даты показываются в поясе Europe/Minsk |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | Если открываете приложение по IP сервера или другому имени |
 | `CSRF_TRUSTED_ORIGINS` | по `ALLOWED_HOSTS` | Вместе с `ALLOWED_HOSTS`: полные адреса с `http://` или `https://` |
 | `SECURE_PROXY_SSL_HEADER`, `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, `SECURE_SSL_REDIRECT` | `False` | За обратным прокси с HTTPS задайте `True` |
+| `REPORT_RETENTION_DAYS` | `90` | Сколько дней хранить готовые PDF-отчёты; `0` — не удалять |
 | `LANGUAGE_CODE` | `ru` | Язык интерфейса по умолчанию: `ru` или `en` |
 | `GUNICORN_WORKERS` | `3` | Число рабочих процессов в контейнере |
+| `GUNICORN_THREADS` | `8` | Потоков в процессе: запас нужен, чтобы зависший сервер БД не занял их все |
 | `LOCALHOST_DB_HOST` | `127.0.0.1` (в образе `host.docker.internal`) | Адрес, на который заменяется `localhost` в подключениях |
 
 ### Бюджет соединений
 
-Каждый процесс gunicorn держит свой пул: на каждое сохранённое подключение — до `DB_CONNECTION_POOL_MAX_CONN` соединений (по умолчанию 10). Итого на целевой БД ≈ `GUNICORN_WORKERS` × `DB_CONNECTION_POOL_MAX_CONN` × число подключений. Это число должно укладываться в `max_connections` целевой БД. Если пул исчерпан, приложение отвечает 503.
+Каждый процесс gunicorn держит свой пул: на каждое сохранённое подключение — до `DB_CONNECTION_POOL_MAX_CONN` соединений (по умолчанию 10). Итого на целевой БД ≈ `GUNICORN_WORKERS` × `DB_CONNECTION_POOL_MAX_CONN` × число подключений. Это число должно укладываться в `max_connections` целевой БД. Если пул исчерпан, приложение отвечает 503. Соединения, которыми не пользуются 2 минуты, закрываются.
 
 ## Разработка
 
@@ -152,6 +157,7 @@ make migrate
 ```bash
 make test      # тесты без PostgreSQL (интеграционные пропускаются)
 make test-pg   # все тесты против PostgreSQL: нужен PG_TEST_PASSWORD; остальные PG_TEST_* — по необходимости
+make test-gg GG=6   # все тесты против Greengage 6 или 7 в Docker: нужен PG_TEST_PASSWORD
 make lint      # проверка кода ruff
 make format    # форматирование ruff
 ```
@@ -182,6 +188,7 @@ E2E_PG_PASSWORD=... python -m pytest tests/e2e -q
 | `make run` | Запустить сервер разработки |
 | `make admin` | Создать первого администратора |
 | `make test` / `make test-pg` | Тесты без PostgreSQL / все тесты против PostgreSQL |
+| `make test-gg GG=6` | Все тесты против Greengage 6 или 7 в Docker |
 | `make lint` / `make format` | Проверить код / отформатировать код (ruff) |
 | `make docker-build` | Собрать Docker-образ |
 | `make docker-run` / `make docker-stop` | Запустить / остановить контейнер |

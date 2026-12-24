@@ -102,7 +102,7 @@
             <div class="modal-header">
                 <h5 class="modal-title" id="backendTerminationModalTitle">
                     <i class="fas fa-exclamation-triangle me-2" aria-hidden="true"></i>
-                    Подтверждение завершения
+                    <span id="backendTerminationModalHeading">Подтверждение завершения</span>
                 </h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
@@ -110,8 +110,8 @@
                 <div class="backend-termination-warning" role="alert">
                     <i class="fas fa-power-off" aria-hidden="true"></i>
                     <div>
-                        <strong id="backendTerminationModalMessage">Подтвердите завершение процесса.</strong>
-                        <span>Операция может прервать выполняющуюся работу пользователя.</span>
+                        <strong id="backendTerminationModalMessage" data-i18n-skip>Подтвердите завершение процесса.</strong>
+                        <span id="backendTerminationModalNote">Операция может прервать выполняющуюся работу пользователя.</span>
                     </div>
                 </div>
             </div>
@@ -119,7 +119,7 @@
                 <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
                 <button type="button" class="btn btn-danger" id="backendTerminationConfirmBtn">
                     <i class="fas fa-stop-circle me-1" aria-hidden="true"></i>
-                    Завершить
+                    <span id="backendTerminationConfirmLabel">Завершить</span>
                 </button>
             </div>
         </div>
@@ -141,7 +141,7 @@
             <div class="modal-body">
                 <dl class="row mb-3">
                     <dt class="col-sm-3">Операция</dt><dd class="col-sm-9" id="maintenanceResultOperation">—</dd>
-                    <dt class="col-sm-3">Таблица</dt><dd class="col-sm-9"><code id="maintenanceResultTable">—</code></dd>
+                    <dt class="col-sm-3">Таблица</dt><dd class="col-sm-9"><code id="maintenanceResultTable" data-i18n-skip>—</code></dd>
                     <dt class="col-sm-3">Статус</dt><dd class="col-sm-9" id="maintenanceResultStatus">—</dd>
                     <dt class="col-sm-3">Длительность</dt><dd class="col-sm-9" id="maintenanceResultDuration">—</dd>
                 </dl>
@@ -156,7 +156,7 @@
                 </div>
                 <div id="maintenanceExplainPlanSection" class="d-none">
                     <h6>План выполнения</h6>
-                    <pre id="maintenanceExplainPlan" class="bg-dark text-light rounded p-3 mb-0 overflow-auto" style="max-height: 55vh; white-space: pre-wrap;"></pre>
+                    <pre id="maintenanceExplainPlan" data-i18n-skip class="bg-dark text-light rounded p-3 mb-0 overflow-auto" style="max-height: 55vh; white-space: pre-wrap;"></pre>
                 </div>
             </div>
             <div class="modal-footer">
@@ -188,7 +188,7 @@
 <div class="toast-container">
     <div id="liveToast" class="toast" role="alert" aria-live="assertive" aria-atomic="true">
         <div class="d-flex">
-            <div class="toast-body" id="toastMessage">Уведомление</div>
+            <div class="toast-body" id="toastMessage" data-i18n-skip></div>
             <button type="button" class="btn-close me-2 m-auto" data-bs-dismiss="toast"></button>
         </div>
     </div>

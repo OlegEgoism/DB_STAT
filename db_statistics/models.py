@@ -3,6 +3,7 @@ import hashlib
 import uuid
 from functools import lru_cache
 
+import psycopg2
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
@@ -14,6 +15,13 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 ENCRYPTED_PASSWORD_PREFIX = "enc$"
+
+
+class PasswordDecryptionError(psycopg2.OperationalError):
+    """Сохранённый пароль зашифрован другим ключом.
+
+    Это ошибка подключения к целевой БД, поэтому её обрабатывает тот же код, что и остальные ошибки psycopg2.
+    """
 
 
 def vn(name: str, help_text: str, **kwargs) -> dict:
@@ -85,8 +93,8 @@ def decrypt_connection_password(stored_password):
         pass
     try:
         return _legacy_connection_password_cipher().decrypt(token).decode("utf-8")
-    except InvalidToken:
-        return ""
+    except InvalidToken as exc:
+        raise PasswordDecryptionError("сохранённый пароль зашифрован другим ключом (DB_CONNECTION_ENCRYPTION_KEY или SECRET_KEY)") from exc
 
 
 # ============================================================================
@@ -263,6 +271,7 @@ class DBAudit(models.Model):
         ("sidebar_settings", "Настройки сайдбара пользователя"),
         ("favorite_add", "Добавление в избранные объекты"),
         ("favorite_remove", "Удаление из избранных объектов"),
+        ("query_cancel", "Отмена активного запроса"),
         ("query_terminate", "Завершение активного запроса"),
         ("session_terminate", "Завершение активной сессии"),
         ("lock_terminate", "Завершение процесса блокировки"),

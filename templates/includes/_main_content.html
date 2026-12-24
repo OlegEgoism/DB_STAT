@@ -13,8 +13,8 @@
             <!-- Connection Manager -->
             <div class="connection-manager">
                 <div class="connection-select">
-                    <select class="visually-hidden" id="connectionSelect" onchange="onConnectionChange(this.value)" aria-hidden="true" tabindex="-1">
-                        <option value="">Загрузка подключений...</option>
+                    <select class="visually-hidden" id="connectionSelect" data-i18n-skip onchange="onConnectionChange(this.value)" aria-hidden="true" tabindex="-1">
+                        <option value="">{% if CURRENT_LANGUAGE == 'en' %}Loading connections...{% else %}Загрузка подключений...{% endif %}</option>
                     </select>
                     <button class="connection-select__toggle" id="connectionSelectToggle" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="connectionSelectMenu" aria-describedby="connectionSelectInfo">
                         <span class="connection-select__value">
@@ -27,11 +27,11 @@
                                 data-greenplum-icon="{% static 'img/greenplum-icon.svg' %}"
                                 data-greengage-icon="{% static 'img/greengage-icon.svg' %}"
                             >
-                            <span id="connectionSelectLabel">Загрузка подключений...</span>
+                            <span id="connectionSelectLabel" data-i18n-skip>{% if CURRENT_LANGUAGE == 'en' %}Loading connections...{% else %}Загрузка подключений...{% endif %}</span>
                         </span>
                         <i class="fas fa-chevron-down connection-select__chevron" aria-hidden="true"></i>
                     </button>
-                    <div class="connection-select__menu" id="connectionSelectMenu" role="listbox" aria-label="Подключение"></div>
+                    <div class="connection-select__menu" id="connectionSelectMenu" data-i18n-skip role="listbox" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Connection{% else %}Подключение{% endif %}"></div>
                 </div>
                 <button class="connection-info-toggle" id="connectionInfoToggle" type="button" aria-label="Информация о подключении" aria-controls="connectionSelectInfo" aria-expanded="false" title="Информация о подключении">
                     <i class="fas fa-circle-info" aria-hidden="true"></i>
@@ -40,11 +40,11 @@
                     <div class="connection-info-tooltip-title">Информация о подключении</div>
                     <div class="connection-info-tooltip-row">
                         <span>База данных</span>
-                        <strong id="connectionTooltipDatabase">—</strong>
+                        <strong id="connectionTooltipDatabase" data-i18n-skip>—</strong>
                     </div>
                     <div class="connection-info-tooltip-row">
                         <span>Хост</span>
-                        <strong id="connectionTooltipHost">—</strong>
+                        <strong id="connectionTooltipHost" data-i18n-skip>—</strong>
                     </div>
                     <div class="connection-info-tooltip-row">
                         <span>Порт</span>
@@ -52,7 +52,7 @@
                     </div>
                     <div class="connection-info-tooltip-row">
                         <span>Владелец</span>
-                        <strong id="connectionTooltipOwner">—</strong>
+                        <strong id="connectionTooltipOwner" data-i18n-skip>—</strong>
                     </div>
                 </div>
                 <span class="conn-divider"></span>
@@ -81,7 +81,7 @@
                         <strong>Фоновые операции</strong>
                         <button class="background-jobs-clear-all" id="backgroundJobsClearAllBtn" type="button" title="Очистить завершённые операции"><i class="fas fa-trash-alt" aria-hidden="true"></i> Очистить все</button>
                     </div>
-                    <div id="backgroundJobsList" class="background-jobs-list">Нет фоновых операций</div>
+                    <div id="backgroundJobsList" class="background-jobs-list" data-i18n-skip>Нет фоновых операций</div>
                 </div>
             </div>
             <div class="session-countdown" id="sessionCountdown" data-expires-at="{{ session_expires_at_ms }}" aria-live="polite">
@@ -91,12 +91,12 @@
             </div>
             <div class="current-db-user">
                 <div class="current-db-user-summary" tabindex="0" aria-describedby="currentDbUserTooltip">
-                    <span class="current-db-user-main">{{ db_user.login }}</span>
+                    <span class="current-db-user-main" data-i18n-skip>{{ db_user.login }}</span>
                     <div class="connection-info-tooltip current-db-user-tooltip" id="currentDbUserTooltip" role="tooltip">
                         <div class="connection-info-tooltip-title">Информация о пользователе</div>
                         <div class="connection-info-tooltip-row">
                             <span>Логин</span>
-                            <strong>{{ db_user.login }}</strong>
+                            <strong data-i18n-skip>{{ db_user.login }}</strong>
                         </div>
                         <div class="connection-info-tooltip-row">
                             <span>Почта</span>
@@ -291,9 +291,9 @@
                     </div>
                     <div class="reports-settings-filters" aria-label="Фильтры PDF-отчётов">
                         <label><span>Дата</span><input class="form-control form-control-sm" id="reportsDateFilter" type="date"></label>
-                        <label><span>Подключение</span><span class="search-box filter-select-box"><i class="fas fa-plug" aria-hidden="true"></i><select id="reportsConnectionFilter"><option value="">Все</option></select></span></label>
-                        <label><span>База данных</span><span class="search-box filter-select-box"><i class="fas fa-database" aria-hidden="true"></i><select id="reportsDatabaseFilter"><option value="">Все</option></select></span></label>
-                        <label><span>Пользователь</span><span class="search-box filter-select-box"><i class="fas fa-user" aria-hidden="true"></i><select id="reportsUserFilter"><option value="">Все</option></select></span></label>
+                        <label><span>Подключение</span><span class="search-box filter-select-box" data-i18n-skip><i class="fas fa-plug" aria-hidden="true"></i><select id="reportsConnectionFilter"><option value="" data-i18n>Все</option></select></span></label>
+                        <label><span>База данных</span><span class="search-box filter-select-box" data-i18n-skip><i class="fas fa-database" aria-hidden="true"></i><select id="reportsDatabaseFilter"><option value="" data-i18n>Все</option></select></span></label>
+                        <label><span>Пользователь</span><span class="search-box filter-select-box" data-i18n-skip><i class="fas fa-user" aria-hidden="true"></i><select id="reportsUserFilter"><option value="" data-i18n>Все</option></select></span></label>
                         <label><span>Язык</span><span class="search-box filter-select-box"><i class="fas fa-language" aria-hidden="true"></i><select id="reportsLanguageFilter"><option value="">Все</option></select></span></label>
                         <label><span>Статус</span><span class="search-box filter-select-box"><i class="fas fa-tasks" aria-hidden="true"></i><select id="reportsStatusFilter"><option value="">Все</option></select></span></label>
                     </div>
@@ -303,7 +303,7 @@
                                 <th><button class="reports-date-sort" id="reportsDateSortBtn" type="button" data-direction="desc">Дата <i class="fas fa-sort-down" aria-hidden="true"></i></button></th>
                                 <th>Подключение</th><th>База данных</th><th>Пользователь</th><th>Язык</th><th>Статус</th><th>Длительность</th><th>Файл</th>
                             </tr></thead>
-                            <tbody id="reportsSettingsBody"><tr><td colspan="8" class="text-center text-muted py-4">Загрузка отчётов…</td></tr></tbody>
+                            <tbody id="reportsSettingsBody" data-i18n-skip><tr><td colspan="8" class="text-center text-muted py-4" data-i18n>Загрузка отчётов…</td></tr></tbody>
                         </table>
                     </div>
                     <div class="table-pagination">
@@ -354,8 +354,8 @@
                             <th aria-sort="ascending"><button class="table-sort-btn active" type="button" data-favorites-sort="object">Объект <i class="fas fa-sort-up" aria-hidden="true"></i></button></th>
                         </tr>
                         </thead>
-                        <tbody id="favoritesObjectsTableBody">
-                        <tr><td colspan="3" class="text-muted">Выберите подключение для просмотра избранных объектов</td></tr>
+                        <tbody id="favoritesObjectsTableBody" data-i18n-skip>
+                        <tr><td colspan="3" class="text-muted" data-i18n>Выберите подключение для просмотра избранных объектов</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -390,7 +390,7 @@
                                 </thead>
                                 <tbody id="databaseOverviewBasicSettingsTableBody">
                                 <tr>
-                                    <td colspan="2" class="text-muted">Выберите сохранённое подключение для загрузки основных данных БД</td>
+                                    <td colspan="2" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки основных данных БД</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -429,7 +429,7 @@
                                 </thead>
                                 <tbody id="databaseOverviewActivityTableBody">
                                 <tr>
-                                    <td colspan="2" class="text-muted">Выберите сохранённое подключение для загрузки активности БД</td>
+                                    <td colspan="2" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки активности БД</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -468,7 +468,7 @@
                                 </thead>
                                 <tbody id="databaseOverviewConnectionSlotsTableBody">
                                 <tr>
-                                    <td colspan="2" class="text-muted">Выберите сохранённое подключение для загрузки слотов подключений</td>
+                                    <td colspan="2" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки слотов подключений</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -493,7 +493,7 @@
                                 </thead>
                                 <tbody id="databaseOverviewRolesTableBody">
                                 <tr>
-                                    <td colspan="2" class="text-muted">Выберите сохранённое подключение для загрузки пользователей и групп</td>
+                                    <td colspan="2" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки пользователей и групп</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -518,9 +518,9 @@
                                     <th>Комментарий</th>
                                 </tr>
                                 </thead>
-                                <tbody id="databaseOverviewExtensionsTableBody">
+                                <tbody id="databaseOverviewExtensionsTableBody" data-i18n-skip>
                                 <tr>
-                                    <td colspan="4" class="text-muted">Выберите сохранённое подключение для загрузки установленных расширений</td>
+                                    <td colspan="4" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки установленных расширений</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -540,6 +540,7 @@
                 <div class="glass-card">
                     <div class="card-header">
                         <span><i class="fas fa-server"></i> Состояние сегментов</span>
+                        <span class="badge badge-soft-info segment-health-badge" id="segmentHealthBadge">Нет данных</span>
                     </div>
                     <div class="card-body">
                         <div class="chart-container">
@@ -582,7 +583,7 @@
                                 </thead>
                                 <tbody id="segmentsTableBody">
                                 <tr>
-                                    <td colspan="5" class="text-center text-muted py-4">Выберите подключение или дождитесь загрузки информации о сегментах</td>
+                                    <td colspan="5" class="text-center text-muted py-4" data-i18n>Выберите подключение или дождитесь загрузки информации о сегментах</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -624,7 +625,7 @@
                             <div class="schema-distribution-summary">
                                 <span>Распределение данных по схемам</span>
                                 <strong id="schemaDistributionSummary">—</strong>
-                                <div class="schema-distribution-legend" id="schemaDistributionLegend">Нет данных</div>
+                                <div class="schema-distribution-legend" id="schemaDistributionLegend" data-i18n-skip>Нет данных</div>
                             </div>
                         </div>
                         <div class="table-responsive table-scroll-lg schema-table-scroll">
@@ -646,9 +647,9 @@
                                     </th>
                                 </tr>
                                 </thead>
-                                <tbody id="schemaSizesTableBody">
+                                <tbody id="schemaSizesTableBody" data-i18n-skip>
                                 <tr>
-                                    <td colspan="5" class="text-muted">Выберите сохранённое подключение для загрузки размеров схем</td>
+                                    <td colspan="5" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки размеров схем</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -689,6 +690,11 @@
                 </div>
                 <div class="search-box filter-select-box"><i class="fas fa-star" aria-hidden="true"></i><select id="tableFavoritesFilter" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Record filter{% else %}Фильтр записей{% endif %}"><option value="">{% if CURRENT_LANGUAGE == 'en' %}All records{% else %}Все записи{% endif %}</option><option value="favorites">{% if CURRENT_LANGUAGE == 'en' %}Favorites only{% else %}Только избранные{% endif %}</option></select></div>
             </div>
+            <div class="table-partitions-bar d-none" id="tablePartitionsBar">
+                <span>Партиции таблицы</span>
+                <strong id="tablePartitionsName" data-i18n-skip></strong>
+                <button class="btn-conn secondary" type="button" id="tablePartitionsCloseBtn"><i class="fas fa-arrow-left" aria-hidden="true"></i> Ко всем таблицам</button>
+            </div>
             <div class="card-body p-0">
                 <div class="schema-distribution-chart" id="tableDistributionChart" aria-live="polite">
                     <div class="schema-distribution-donut" id="tableDistributionDonut" role="img" aria-label="Распределение данных по таблицам">
@@ -697,7 +703,7 @@
                     <div class="schema-distribution-summary">
                         <span>Распределение данных по таблицам</span>
                         <strong id="tableDistributionSummary">—</strong>
-                        <div class="schema-distribution-legend" id="tableDistributionLegend">Нет данных</div>
+                        <div class="schema-distribution-legend" id="tableDistributionLegend" data-i18n-skip>Нет данных</div>
                     </div>
                 </div>
                 <div class="table-responsive table-scroll-lg tables-table-scroll">
@@ -728,9 +734,9 @@
                             </th>
                         </tr>
                         </thead>
-                        <tbody id="tableSizesTableBody">
+                        <tbody id="tableSizesTableBody" data-i18n-skip>
                         <tr>
-                            <td colspan="8" class="text-muted">Выберите сохранённое подключение для загрузки размеров таблиц</td>
+                            <td colspan="8" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки размеров таблиц</td>
                         </tr>
                         </tbody>
                     </table>
@@ -824,9 +830,9 @@
                             </th>
                         </tr>
                         </thead>
-                        <tbody id="viewsTableBody">
+                        <tbody id="viewsTableBody" data-i18n-skip>
                         <tr>
-                            <td colspan="8" class="text-muted">Выберите сохранённое подключение для загрузки представлений</td>
+                            <td colspan="8" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки представлений</td>
                         </tr>
                         </tbody>
                     </table>
@@ -872,8 +878,8 @@
                             <th><button class="table-sort-btn" type="button" data-function-sort="arguments">Аргументы <i class="fas fa-sort"></i></button></th>
                         </tr>
                         </thead>
-                        <tbody id="functionsTableBody">
-                        <tr><td colspan="5" class="text-muted">Выберите сохранённое подключение для загрузки функций</td></tr>
+                        <tbody id="functionsTableBody" data-i18n-skip>
+                        <tr><td colspan="5" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки функций</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -906,7 +912,7 @@
                                     <i class="fas fa-chevron-down" aria-hidden="true"></i>
                                 </button>
                             </div>
-                            <div class="distribution-table-options" id="distributionTableOptions" role="listbox" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Database tables{% else %}Таблицы базы данных{% endif %}" hidden></div>
+                            <div class="distribution-table-options" id="distributionTableOptions" data-i18n-skip role="listbox" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Database tables{% else %}Таблицы базы данных{% endif %}" hidden></div>
                         </div>
                         <button class="btn-conn primary" type="button" id="distributionRefreshBtn">
                             <i class="fas fa-sync-alt"></i> {% if CURRENT_LANGUAGE == 'en' %}Refresh{% else %}Обновить{% endif %}
@@ -945,7 +951,7 @@
                 <div class="glass-card distribution-analysis-card distribution-chart-card">
                     <div class="card-header">
                         <span><i class="fas fa-chart-bar"></i> Распределение строк по сегментам</span>
-                        <span class="card-meta" id="distributionSelectedTableName">Выберите таблицу</span>
+                        <span class="card-meta" id="distributionSelectedTableName" data-i18n-skip>Выберите таблицу</span>
                     </div>
                     <div class="card-body">
                         <div class="chart-container">
@@ -978,7 +984,7 @@
                                 </thead>
                                 <tbody id="distributionTableBody">
                                 <tr>
-                                    <td colspan="3" class="text-muted">Выберите таблицу для расчёта распределения</td>
+                                    <td colspan="3" class="text-muted" data-i18n>Выберите таблицу для расчёта распределения</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -1040,9 +1046,9 @@
                                     </th>
                                 </tr>
                                 </thead>
-                                <tbody id="toastTablesTableBody">
+                                <tbody id="toastTablesTableBody" data-i18n-skip>
                                 <tr>
-                                    <td colspan="8" class="text-muted">Выберите сохранённое подключение для загрузки TOAST-таблиц</td>
+                                    <td colspan="8" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки TOAST-таблиц</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -1089,7 +1095,7 @@
                             <div class="schema-distribution-summary">
                                 <span>Распределение данных по временным таблицам</span>
                                 <strong id="tempTableDistributionSummary">—</strong>
-                                <div class="schema-distribution-legend" id="tempTableDistributionLegend">Нет данных</div>
+                                <div class="schema-distribution-legend" id="tempTableDistributionLegend" data-i18n-skip>Нет данных</div>
                             </div>
                         </div>
                         <div class="table-responsive table-scroll-lg temp-tables-table-scroll">
@@ -1111,9 +1117,9 @@
                                     <th>Действия</th>
                                 </tr>
                                 </thead>
-                                <tbody id="tempTablesTableBody">
+                                <tbody id="tempTablesTableBody" data-i18n-skip>
                                 <tr>
-                                    <td colspan="5" class="text-muted">Выберите сохранённое подключение для загрузки временных таблиц</td>
+                                    <td colspan="5" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки временных таблиц</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -1142,6 +1148,7 @@
                 <span><i class="fas fa-bolt"></i> Активные запросы</span>
                 <span class="card-meta" id="activeQueriesCount">Нет данных</span>
             </div>
+            <div class="alert alert-warning hidden-sessions-notice m-3 d-none" role="status" data-i18n-skip></div>
             <div class="database-table-toolbar refresh-toolbar">
                 <label class="refresh-interval-control" for="activeQueriesUserFilter">
                     <span>{% if CURRENT_LANGUAGE == 'en' %}User{% else %}Пользователь{% endif %}</span>
@@ -1191,9 +1198,9 @@
                             {% if db_user.role == 'Администратор' %}<th class="active-queries-col-actions">Действие</th>{% endif %}
                         </tr>
                         </thead>
-                        <tbody id="activeQueriesTableBody">
+                        <tbody id="activeQueriesTableBody" data-i18n-skip>
                         <tr>
-                            <td colspan="{% if db_user.role == 'Администратор' %}7{% else %}6{% endif %}" class="text-muted">Выберите сохранённое подключение для загрузки активных запросов</td>
+                            <td colspan="{% if db_user.role == 'Администратор' %}7{% else %}6{% endif %}" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки активных запросов</td>
                         </tr>
                         </tbody>
                     </table>
@@ -1211,6 +1218,7 @@
                 <span><i class="fas fa-network-wired"></i> Активные сессии пользователей и подключения</span>
                 <span class="card-meta" id="activeSessionsCount">Нет данных</span>
             </div>
+            <div class="alert alert-warning hidden-sessions-notice m-3 d-none" role="status" data-i18n-skip></div>
             <div class="database-table-toolbar refresh-toolbar">
                 <label class="refresh-interval-control" for="activeSessionsUserFilter">
                     <span>{% if CURRENT_LANGUAGE == 'en' %}User{% else %}Пользователь{% endif %}</span>
@@ -1223,6 +1231,7 @@
                         <option value="active">{% if CURRENT_LANGUAGE == 'en' %}Active{% else %}Активные{% endif %}</option>
                         <option value="idle">{% if CURRENT_LANGUAGE == 'en' %}Idle{% else %}Простаивают{% endif %}</option>
                         <option value="idle in transaction">{% if CURRENT_LANGUAGE == 'en' %}Idle in transaction{% else %}Простой в транзакции{% endif %}</option>
+                        <option value="idle in transaction (aborted)">{% if CURRENT_LANGUAGE == 'en' %}Idle in aborted transaction{% else %}Простой в отменённой транзакции{% endif %}</option>
                     </select>
                 </div>
                 <label class="refresh-interval-control" for="activeSessionsRefreshInterval">
@@ -1303,9 +1312,9 @@
                             {% if db_user.role == 'Администратор' %}<th class="active-sessions-col-actions">Действие</th>{% endif %}
                         </tr>
                         </thead>
-                        <tbody id="activeSessionsTableBody">
+                        <tbody id="activeSessionsTableBody" data-i18n-skip>
                         <tr>
-                            <td colspan="{% if db_user.role == 'Администратор' %}11{% else %}10{% endif %}" class="text-muted">Выберите сохранённое подключение для загрузки активных сессий</td>
+                            <td colspan="{% if db_user.role == 'Администратор' %}11{% else %}10{% endif %}" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки активных сессий</td>
                         </tr>
                         </tbody>
                     </table>
@@ -1323,6 +1332,7 @@
                 <span><i class="fas fa-lock"></i> Кто кого блокирует</span>
                 <span class="card-meta" id="blockingLocksCount">Нет данных</span>
             </div>
+            <div class="alert alert-warning hidden-sessions-notice m-3 d-none" role="status" data-i18n-skip></div>
             <div class="database-table-toolbar refresh-toolbar">
                 <label class="refresh-interval-control" for="blockingLocksBlockedUserFilter">
                     <span>{% if CURRENT_LANGUAGE == 'en' %}Blocked user{% else %}Заблок. пользователь{% endif %}</span>
@@ -1366,9 +1376,9 @@
                             {% if db_user.role == 'Администратор' %}<th>Действие</th>{% endif %}
                         </tr>
                         </thead>
-                        <tbody id="blockingLocksTableBody">
+                        <tbody id="blockingLocksTableBody" data-i18n-skip>
                         <tr>
-                            <td colspan="{% if db_user.role == 'Администратор' %}9{% else %}8{% endif %}" class="text-muted">Выберите сохранённое подключение для загрузки блокировок</td>
+                            <td colspan="{% if db_user.role == 'Администратор' %}9{% else %}8{% endif %}" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки блокировок</td>
                         </tr>
                         </tbody>
                     </table>
@@ -1388,7 +1398,8 @@
                         <span><i class="fas fa-list"></i> Простаивающие в транзакции</span>
                         <span class="card-meta" id="idleTransactionsCount">Нет данных</span>
                     </div>
-                    <div class="database-table-toolbar refresh-toolbar">
+                    <div class="alert alert-warning hidden-sessions-notice m-3 d-none" role="status" data-i18n-skip></div>
+            <div class="database-table-toolbar refresh-toolbar">
                         <label class="refresh-interval-control" for="idleTransactionsUserFilter">
                             <span>{% if CURRENT_LANGUAGE == 'en' %}User{% else %}Пользователь{% endif %}</span>
                             <input id="idleTransactionsUserFilter" class="form-control form-control-sm" type="search" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
@@ -1427,9 +1438,9 @@
                                     {% if db_user.role == 'Администратор' %}<th>Действие</th>{% endif %}
                                 </tr>
                                 </thead>
-                                <tbody id="idleTransactionsTableBody">
+                                <tbody id="idleTransactionsTableBody" data-i18n-skip>
                                 <tr>
-                                    <td colspan="{% if db_user.role == 'Администратор' %}9{% else %}8{% endif %}" class="text-muted">Выберите сохранённое подключение для загрузки транзакций</td>
+                                    <td colspan="{% if db_user.role == 'Администратор' %}9{% else %}8{% endif %}" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки транзакций</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -1480,7 +1491,7 @@
                                 </thead>
                                 <tbody id="memorySizeMetricsTableBody">
                                 <tr>
-                                    <td colspan="2" class="text-muted">Выберите сохранённое подключение для загрузки размеров БД</td>
+                                    <td colspan="2" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки размеров БД</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -1506,7 +1517,7 @@
                                 </thead>
                                 <tbody id="memorySettingsTableBody">
                                 <tr>
-                                    <td colspan="3" class="text-muted">Выберите сохранённое подключение для загрузки параметров памяти</td>
+                                    <td colspan="3" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки параметров памяти</td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -1606,9 +1617,9 @@
                             </th>
                         </tr>
                         </thead>
-                        <tbody id="usersTableBody">
+                        <tbody id="usersTableBody" data-i18n-skip>
                         <tr>
-                            <td colspan="9" class="text-muted">Выберите сохранённое подключение для загрузки пользователей</td>
+                            <td colspan="9" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки пользователей</td>
                         </tr>
                         </tbody>
                     </table>
@@ -1650,7 +1661,7 @@
             <div class="groups-visuals-grid" id="groupsPrivilegeCharts">
                 <div class="groups-visual-card groups-members-card">
                     <div class="role-visual-title">Группы по количеству участников</div>
-                    <div class="groups-members-bars" id="groupsMembersBars">Нет данных</div>
+                    <div class="groups-members-bars" id="groupsMembersBars" data-i18n-skip>Нет данных</div>
                 </div>
                 <div class="groups-visual-card">
                     <div class="role-visual-title">Привилегированные группы</div>
@@ -1698,9 +1709,9 @@
                             </th>
                         </tr>
                         </thead>
-                        <tbody id="groupsTableBody">
+                        <tbody id="groupsTableBody" data-i18n-skip>
                         <tr>
-                            <td colspan="10" class="text-muted">Выберите сохранённое подключение для загрузки групп</td>
+                            <td colspan="10" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки групп</td>
                         </tr>
                         </tbody>
                     </table>
@@ -1742,14 +1753,14 @@
                             <div class="maintenance-donut" id="maintenanceRowsDonut" role="img" aria-label="Живые/мёртвые строки"><span></span></div>
                             <div class="maintenance-donut-summary">
                                 <strong id="maintenanceRowsDonutSummary">—</strong>
-                                <span id="maintenanceRowsDonutTable">Выберите таблицу</span>
+                                <span id="maintenanceRowsDonutTable" data-i18n-skip>Выберите таблицу</span>
                             </div>
                         </div>
                     </div>
                     <div class="maintenance-visual-card">
                         <div class="role-visual-title">Тепловая карта статуса обслуживания</div>
                         <div class="text-muted small mb-2">Статус рассчитывается по текущей доле мёртвых строк, а не по дате последнего VACUUM. После новых UPDATE/DELETE таблица может снова потребовать очистки.</div>
-                        <div class="maintenance-heatmap" id="maintenanceStatusHeatmap">Нет данных</div>
+                        <div class="maintenance-heatmap" id="maintenanceStatusHeatmap" data-i18n-skip>Нет данных</div>
                     </div>
                 </div>
                 <div class="table-responsive maintenance-table-scroll">
@@ -1777,12 +1788,12 @@
                             <th>
                                 <button class="table-sort-btn" type="button" data-maintenance-sort="last_analyze">Последний анализ (ANALYZE) <i class="fas fa-sort"></i></button>
                             </th>
-                            {% if db_user.role == 'Администратор' %}<th>Действия</th>{% endif %}
+                            {% if db_user.role == 'Администратор' %}<th class="maintenance-actions-column">Действия</th>{% endif %}
                         </tr>
                         </thead>
-                        <tbody id="maintenanceStatsTableBody">
+                        <tbody id="maintenanceStatsTableBody" data-i18n-skip>
                         <tr>
-                            <td colspan="{% if db_user.role == 'Администратор' %}8{% else %}7{% endif %}" class="text-muted">Выберите сохранённое подключение для загрузки статистики обслуживания</td>
+                            <td colspan="{% if db_user.role == 'Администратор' %}8{% else %}7{% endif %}" class="text-muted" data-i18n>Выберите сохранённое подключение для загрузки статистики обслуживания</td>
                         </tr>
                         </tbody>
                     </table>
@@ -1822,7 +1833,7 @@
                         <option value="">{% if CURRENT_LANGUAGE == 'en' %}All actions{% else %}Все действия{% endif %}</option>
                     </select>
                 </div>
-                <div class="search-box filter-select-box">
+                <div class="search-box filter-select-box" data-i18n-skip>
                     <i class="fas fa-user"></i>
                     <select id="auditUserFilter" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Audit user filter{% else %}Фильтр пользователей аудита{% endif %}">
                         <option value="">{% if CURRENT_LANGUAGE == 'en' %}All users{% else %}Все пользователи{% endif %}</option>
@@ -1854,9 +1865,9 @@
                             <th><button class="table-sort-btn" type="button" data-audit-sort="info">Информация <i class="fas fa-sort"></i></button></th>
                         </tr>
                         </thead>
-                        <tbody id="auditEventsTableBody">
+                        <tbody id="auditEventsTableBody" data-i18n-skip>
                         <tr>
-                            <td colspan="4" class="text-muted">Загрузка аудита...</td>
+                            <td colspan="4" class="text-muted" data-i18n>Загрузка аудита...</td>
                         </tr>
                         </tbody>
                     </table>

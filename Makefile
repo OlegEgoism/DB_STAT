@@ -8,9 +8,10 @@ CONTAINER_NAME ?= db-stat
 VOLUME_NAME ?= db-stat-data
 PORT ?= 8000
 SQLITE_NAME ?= db.sqlite3
+GG ?= 6
 
 .PHONY: help install hooks migrations migrate run shell admin \
-        lint lint-fix format test test-pg collectstatic \
+        lint lint-fix format test test-pg test-gg collectstatic \
         docker-build docker-run docker-stop clean reset-db
 
 help: ## Показать список доступных команд
@@ -44,6 +45,11 @@ test: ## Запустить тесты без PostgreSQL (интеграцион
 
 test-pg: ## Запустить все тесты, включая интеграционные, против PostgreSQL (PG_TEST_HOST/PORT/USER/PASSWORD/DATABASE)
 	PG_TEST_HOST=$${PG_TEST_HOST:-127.0.0.1} PG_TEST_PORT=$${PG_TEST_PORT:-5432} PG_TEST_USER=$${PG_TEST_USER:-postgres} PG_TEST_PASSWORD=$${PG_TEST_PASSWORD:?задайте PG_TEST_PASSWORD} PG_TEST_DATABASE=$${PG_TEST_DATABASE:-postgres} $(MANAGE) test
+
+test-gg: ## Запустить все тесты против Greengage в Docker: GG=6 или GG=7 (нужен PG_TEST_PASSWORD)
+	scripts/greengage_cluster.sh up $(GG) || { scripts/greengage_cluster.sh down $(GG); exit 1; }
+	PG_TEST_HOST=127.0.0.1 PG_TEST_PORT=1543$(GG) PG_TEST_USER=gpadmin PG_TEST_DATABASE=postgres PG_TEST_DB_TYPE=Greengage $(MANAGE) test; \
+	status=$$?; scripts/greengage_cluster.sh down $(GG); exit $$status
 
 lint: ## Проверить код без исправлений
 	$(PYTHON) -m ruff check .

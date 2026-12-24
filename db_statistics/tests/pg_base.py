@@ -5,7 +5,8 @@
 
 Переменные окружения:
   PG_TEST_HOST, PG_TEST_PORT (по умолчанию 5432), PG_TEST_USER (postgres),
-  PG_TEST_PASSWORD, PG_TEST_DATABASE (postgres).
+  PG_TEST_PASSWORD, PG_TEST_DATABASE (postgres),
+  PG_TEST_DB_TYPE — PostgreSQL (по умолчанию), Greenplum или Greengage.
 """
 
 import json
@@ -27,7 +28,14 @@ def _target_settings():
     host = os.environ.get("PG_TEST_HOST")
     if not host:
         return None
-    return {"host": host, "port": int(os.environ.get("PG_TEST_PORT", "5432")), "user": os.environ.get("PG_TEST_USER", "postgres"), "password": os.environ.get("PG_TEST_PASSWORD", ""), "database": os.environ.get("PG_TEST_DATABASE", "postgres")}
+    return {
+        "host": host,
+        "port": int(os.environ.get("PG_TEST_PORT", "5432")),
+        "user": os.environ.get("PG_TEST_USER", "postgres"),
+        "password": os.environ.get("PG_TEST_PASSWORD", ""),
+        "database": os.environ.get("PG_TEST_DATABASE", "postgres"),
+        "db_type": os.environ.get("PG_TEST_DB_TYPE", DBConnection.POSTGRESQL),
+    }
 
 
 class PostgresTestCase(TestCase):
@@ -74,7 +82,9 @@ class PostgresTestCase(TestCase):
             cursor.execute(f"CREATE VIEW {SCHEMA}.v_orders AS SELECT id, note FROM {SCHEMA}.orders")
             cursor.execute(f"CREATE MATERIALIZED VIEW {SCHEMA}.mv_orders AS SELECT id FROM {SCHEMA}.orders")
             cursor.execute(f"CREATE FUNCTION {SCHEMA}.f_orders_count() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM {SCHEMA}.orders'")
-            cursor.execute(f"ANALYZE {SCHEMA}.orders, {SCHEMA}.documents, {SCHEMA}.small")
+            # По одной таблице: список в ANALYZE появился только в PostgreSQL 11.
+            for table in ("orders", "documents", "small"):
+                cursor.execute(f"ANALYZE {SCHEMA}.{table}")
             # Роли кластерные: создаём и удаляем в тестовом классе, чтобы не оставлять следов.
             cursor.execute(f"DROP ROLE IF EXISTS {ROLE_GROUP}")
             cursor.execute(f"CREATE ROLE {ROLE_GROUP} NOLOGIN")
@@ -90,7 +100,7 @@ class PostgresTestCase(TestCase):
         super().tearDown()
 
     def _make_connection(self, name, password):
-        return DBConnection.objects.create(name=name, host=self.target["host"], port=self.target["port"], database=self.target["database"], username=self.target["user"], password=password, db_type=DBConnection.POSTGRESQL)
+        return DBConnection.objects.create(name=name, host=self.target["host"], port=self.target["port"], database=self.target["database"], username=self.target["user"], password=password, db_type=self.target["db_type"])
 
     def _login(self, login):
         response = self.client.post("/login/", {"identifier": login, "password": PASSWORD, "session_duration": "1"})

@@ -21,7 +21,7 @@ runuser -u appuser -- python manage.py migrate --noinput --fake-initial
 runuser -u appuser -- python manage.py ensure_indexes
 runuser -u appuser -- python manage.py recover_maintenance_jobs
 
-# Creates the first account (INITIAL_ADMIN_PASSWORD defaults to "admin" if
+# Creates the first account (a random INITIAL_ADMIN_PASSWORD is generated if
 # left unset — see ensure_initial_admin.py and the same note in .env.example).
 # Existing databases are never modified.
 runuser -u appuser -- python manage.py ensure_initial_admin
@@ -63,6 +63,10 @@ fi
 # override (`docker run ... manage.py shell`, `manage.py check`, etc.) with
 # flags it doesn't recognize instead of just running it as given.
 if [ "${1:-}" = "gunicorn" ]; then
-    set -- "$@" --workers "${GUNICORN_WORKERS:-3}" --threads "${GUNICORN_THREADS:-2}" --timeout "${GUNICORN_TIMEOUT:-60}"
+    set -- "$@" --workers "${GUNICORN_WORKERS:-3}" --threads "${GUNICORN_THREADS:-8}" --timeout "${GUNICORN_TIMEOUT:-60}"
 fi
-exec runuser -u appuser -- "$@"
+# setpriv заменяет себя командой, поэтому SIGTERM от `docker stop` получает сам gunicorn и завершает
+# запросы и фоновые задачи. runuser остался бы посредником и через 2 секунды убил бы его.
+# HOME задаётся явно: setpriv оставил бы /root, где libpq не может прочитать сертификаты и молча отказывается от SSL.
+export HOME=/app
+exec setpriv --reuid=appuser --regid=appuser --init-groups -- "$@"

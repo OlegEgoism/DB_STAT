@@ -5,6 +5,7 @@
 
 import logging
 import time
+from functools import partial
 
 import psycopg2
 from django.conf import settings
@@ -19,19 +20,19 @@ from db_statistics.queries import maintenance_sql
 from db_statistics.views.audit import MAINTENANCE_OPERATION_LABELS, _backend_termination_audit_info, _maintenance_operation_audit_info, _write_audit
 from db_statistics.views.auth import _current_db_user, _destructive_action_permission_error, _require_payload_connection
 from db_statistics.views.helpers import _read_json_body
-from db_statistics.views.pool import _fetch_db_row, _open_database_connection, _query_or_error, _safe_db_error_message
+from db_statistics.views.pool import ServerNotRespondingError, TargetServer, _fetch_db_row, _open_database_connection, _query_or_error, _safe_db_error_message
 
 logger = logging.getLogger(__name__)
 
 
-def _terminate_backend(request, *, require_active, invalid_pid_message, not_found_message, failed_message, success_message, audit_action_type, audit_label):
-    """Общая логика для завершения активного запроса и завершения сессии.
+def _stop_backend(request, *, require_active, invalid_pid_message, not_found_message, failed_message, success_message, audit_action_type, audit_label, cancel_only=False):
+    """Общая логика отмены запроса (cancel_only) и завершения сессии.
 
-    Различие между ними — это только SQL-условие `state = 'active'` (запрос
-    обязан быть активным, сессию можно завершить в любом состоянии) и
-    формулировки сообщений/аудита, поэтому текст сообщений передаётся
-    вызывающей стороной, а не собирается здесь по шаблону (у "запроса" и
-    "сессии" разный род в русском — "не найден"/"не найдена").
+    Различия — SQL-условие `state = 'active'` (запрос обязан быть активным,
+    сессию можно завершить в любом состоянии) и формулировки сообщений/аудита,
+    поэтому текст сообщений передаётся вызывающей стороной, а не собирается
+    здесь по шаблону (у "запроса" и "сессии" разный род в русском —
+    "не найден"/"не найдена").
     """
     permission_error = _destructive_action_permission_error(request)
     if permission_error:
@@ -45,11 +46,11 @@ def _terminate_backend(request, *, require_active, invalid_pid_message, not_foun
         pid = int(payload.get("pid"))
         if pid <= 0:
             raise ValueError
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return JsonResponse({"ok": False, "message": invalid_pid_message}, status=400)
 
-    terminate_query = maintenance_sql.terminate_backend_sql(require_active=require_active)
-    row, error_response = _query_or_error(f"Не удалось завершить процесс с PID {pid}", lambda: _fetch_db_row(db_connection, terminate_query, [pid]))
+    stop_query = partial(maintenance_sql.stop_backend_sql, require_active=require_active, cancel_only=cancel_only)
+    row, error_response = _query_or_error(f"Не удалось {'отменить запрос' if cancel_only else 'завершить процесс'} с PID {pid}", lambda: _fetch_db_row(db_connection, stop_query, [pid]))
     if error_response:
         return error_response
 
@@ -84,6 +85,54 @@ def _serialize_maintenance_job(job):
     }
 
 
+def _stop_abandoned_run(db_connection, job_id):
+    """Прерывает на сервере операцию, которую приложение перестало ждать: через PgBouncer сервер сам её не остановит."""
+    try:
+        _fetch_db_row(db_connection, maintenance_sql.STOP_PREVIOUS_RUN_SQL, [f"db-stat-job-{job_id}"])
+    except psycopg2.Error as exc:
+        logger.warning("Не удалось прервать операцию job_id=%s на сервере: %s", job_id, exc)
+
+
+class _NoMaintenanceRightsError(Exception):
+    """Роль подключения не может обслуживать таблицу."""
+
+
+def _stop_previous_run(cursor, job_id):
+    """Помечает сессию именем задачи и завершает её прошлый запуск, если он ещё идёт на сервере."""
+    application_name = f"db-stat-job-{job_id}"
+    deadline = time.monotonic() + 30
+    while True:
+        cursor.execute(maintenance_sql.STOP_PREVIOUS_RUN_SQL, [application_name])
+        if not cursor.fetchall() or time.monotonic() > deadline:
+            break
+        time.sleep(0.5)
+    cursor.execute("SET application_name = %s", [application_name])
+
+
+def _read_table_statistics(cursor, server, schema_name, table_name, analyzed_after):
+    """Статистика таблицы после операции или None, если сервер её ещё не обновил.
+
+    До PostgreSQL 15 счётчики приходят с задержкой. analyzed_after — момент начала операции с ANALYZE:
+    пока его результата не видно, это цифры до операции, и показывать их нельзя.
+    """
+    query = maintenance_sql.table_statistics_sql(server)
+    deadline = time.monotonic() + 5
+    while True:
+        cursor.execute(query, [schema_name, table_name])
+        row = cursor.fetchone()
+        if not row or analyzed_after is None or (row[4] and row[4] >= analyzed_after):
+            break
+        if time.monotonic() > deadline:
+            return None
+        time.sleep(0.3)
+    if row and analyzed_after and server.is_greenplum:
+        # Координатор узнаёт об ANALYZE раньше, чем сегменты обновляют свои счётчики.
+        time.sleep(1.5)
+        cursor.execute(query, [schema_name, table_name])
+        row = cursor.fetchone()
+    return row
+
+
 def _submit_maintenance_job(job_id):
     settings.MAINTENANCE_JOB_EXECUTOR.submit(_run_maintenance_operation, str(job_id))
 
@@ -113,6 +162,15 @@ def _run_maintenance_operation(job_id):
         with _open_database_connection(db_connection, background=True) as connection:
             connection.autocommit = True
             with connection.cursor() as cursor:
+                server = TargetServer(connection)
+                _stop_previous_run(cursor, job_id)
+                analyzed_after = None
+                if operation != "explain_analyze":
+                    cursor.execute(maintenance_sql.can_maintain_sql(server), [schema_name, table_name])
+                    if cursor.fetchone() == (False,):
+                        raise _NoMaintenanceRightsError
+                    cursor.execute("SELECT clock_timestamp()")
+                    analyzed_after = cursor.fetchone()[0]
                 cursor.execute(statement)
                 details = [str(row[0]) for row in cursor.fetchmany(500)] if operation == "explain_analyze" else []
                 # После VACUUM принудительно обновляем оценки планировщика.
@@ -120,8 +178,9 @@ def _run_maintenance_operation(job_id):
                 # coordinator без ANALYZE могут оставаться устаревшими.
                 if operation in {"vacuum", "vacuum_full"}:
                     cursor.execute(sql.SQL("ANALYZE {table}").format(table=table_identifier))
-                cursor.execute(maintenance_sql.TABLE_STATISTICS_SQL, [schema_name, table_name])
-                statistics_row = cursor.fetchone()
+                # Greenplum 6 после VACUUM FULL не сбрасывает счётчики сегментов: мёртвые строки остались бы на экране.
+                has_stale_counters = operation == "vacuum_full" and server.is_greenplum and server.version_num < 100000
+                statistics_row = None if has_stale_counters else _read_table_statistics(cursor, server, schema_name, table_name, analyzed_after)
                 statistics = (
                     {
                         "live_rows": int(statistics_row[0]),
@@ -133,7 +192,11 @@ def _run_maintenance_operation(job_id):
                     if statistics_row
                     else None
                 )
+    except _NoMaintenanceRightsError:
+        result = {"status": "failed", "message": f"Нет прав на обслуживание таблицы {schema_name}.{table_name} или её партиций: нужен их владелец или владелец базы", "details": []}
     except psycopg2.Error as exc:
+        if isinstance(exc, ServerNotRespondingError) and db_connection is not None:
+            _stop_abandoned_run(db_connection, job_id)
         # Routed through _safe_db_error_message (like every other DB-facing
         # endpoint) instead of the raw str(exc): the admin who owns this job
         # can still see the full driver error in the server log this logs to.

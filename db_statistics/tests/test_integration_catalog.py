@@ -1,3 +1,4 @@
+from db_statistics.models import DBConnection
 from db_statistics.tests.pg_base import SCHEMA, PostgresTestCase
 
 
@@ -28,8 +29,12 @@ class GreenplumOnlyIntegrationTests(PostgresTestCase):
     """Распределение строк по сегментам существует только в Greenplum/Greengage.
 
     На PostgreSQL эти эндпоинты обязаны отвечать 400 с понятным сообщением, а не падать.
-    Сам SQL для Greenplum на тестовом стенде не проверяется.
+    Сам SQL для Greenplum проверяет test_integration_greenplum.py.
     """
+
+    def setUp(self):
+        super().setUp()
+        DBConnection.objects.filter(pk=self.connection.pk).update(db_type=DBConnection.POSTGRESQL)
 
     def test_distribution_tables_is_greenplum_only(self):
         response = self.post_json("/distribution/tables/")

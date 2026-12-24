@@ -2,13 +2,17 @@
 
 from psycopg2 import sql
 
+from db_statistics.queries.common import partitions_sql, table_stats_source
+from db_statistics.queries.performance_sql import user_backend_sql, wait_columns_sql
 
-def terminate_backend_sql(*, require_active):
-    """Текст завершения процесса; require_active ограничивает только активными запросами."""
+
+def stop_backend_sql(server, *, require_active, cancel_only=False):
+    """Отмена запроса (cancel_only) или завершение всей сессии; require_active ограничивает только активными запросами."""
+    function = "pg_cancel_backend" if cancel_only else "pg_terminate_backend"
     active_clause = "\n          AND activity.state = 'active'" if require_active else ""
     return f"""
         SELECT
-            pg_catalog.pg_terminate_backend(activity.pid),
+            pg_catalog.{function}(activity.pid),
             activity.pid,
             activity.usename,
             activity.datname,
@@ -16,23 +20,24 @@ def terminate_backend_sql(*, require_active):
             activity.client_addr,
             activity.client_port,
             activity.state,
-            activity.backend_type,
             activity.backend_start,
             activity.xact_start,
             activity.query_start,
             activity.state_change,
-            activity.wait_event_type,
-            activity.wait_event,
+            {wait_columns_sql(server, "activity")},
             now() - activity.backend_start AS session_duration,
             CASE WHEN activity.query_start IS NULL THEN NULL ELSE now() - activity.query_start END AS query_duration,
             activity.query
         FROM pg_catalog.pg_stat_activity AS activity
         WHERE activity.pid = %s
-          AND activity.pid <> pg_backend_pid(){active_clause};
+          AND activity.pid <> pg_backend_pid()
+          AND {user_backend_sql(server)}{active_clause};
     """
 
 
-TABLE_STATISTICS_SQL = """
+def table_statistics_sql(server):
+    """Текст запроса статистики одной таблицы."""
+    return f"""
                     SELECT
                         COALESCE(n_live_tup, 0)::bigint,
                         COALESCE(n_dead_tup, 0)::bigint,
@@ -40,8 +45,43 @@ TABLE_STATISTICS_SQL = """
                         last_autovacuum,
                         last_analyze,
                         last_autoanalyze
-                    FROM pg_catalog.pg_stat_user_tables
+                    FROM {table_stats_source(server)} AS table_stats
                     WHERE schemaname = %s AND relname = %s
+                      -- Строк партиционированной таблицы сервер не считает: у неё в статистике всегда нули.
+                      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = relid AND relkind = 'p')
+"""
+
+
+def can_maintain_sql(server):
+    """Может ли роль выполнить VACUUM и ANALYZE таблицы и всех её партиций; NULL — нет такой таблицы.
+
+    Без прав сервер не возвращает ошибку: он пропускает таблицу или партицию с предупреждением на своём языке.
+    """
+    maintain = " OR has_table_privilege(class.oid, 'MAINTAIN')" if server.version_num >= 170000 else ""
+    return f"""
+        WITH partitions AS ({partitions_sql(server)}
+        ),
+        target AS (
+            SELECT table_class.oid
+            FROM pg_catalog.pg_class AS table_class
+            JOIN pg_catalog.pg_namespace AS namespace
+                ON namespace.oid = table_class.relnamespace
+            WHERE namespace.nspname = %s AND table_class.relname = %s
+        )
+        SELECT bool_and(pg_has_role(class.relowner, 'USAGE') OR (pg_has_role(database.datdba, 'USAGE') AND NOT class.relisshared){maintain})
+        FROM pg_catalog.pg_class AS class
+        JOIN pg_catalog.pg_database AS database
+            ON database.datname = current_database()
+        WHERE class.oid IN (SELECT oid FROM target)
+           OR class.oid IN (SELECT partitions.relid FROM partitions JOIN target ON target.oid = partitions.root_relid WHERE partitions.is_leaf);
+    """
+
+
+# Прошлый запуск той же задачи: приложение упало, а сервер об этом не узнал и продолжает работу.
+STOP_PREVIOUS_RUN_SQL = """
+        SELECT pg_terminate_backend(pid)
+        FROM pg_catalog.pg_stat_activity
+        WHERE application_name = %s AND pid <> pg_backend_pid();
 """
 
 

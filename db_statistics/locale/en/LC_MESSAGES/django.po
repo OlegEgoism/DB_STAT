@@ -388,6 +388,15 @@ msgstr "Page {page}"
 msgid "Строк"
 msgstr "Rows"
 
+msgid "Партиций"
+msgstr "Partitions"
+
+msgid "Сессий без доступа к запросам"
+msgstr "Sessions with hidden queries"
+
+msgid "Роль подключения не видит запросы чужих сессий ({count}): разделы о запросах и транзакциях неполные. Выдайте ей pg_monitor; на PostgreSQL до 10 и Greenplum 6 нужны права суперпользователя."
+msgstr "The connection role cannot see queries of other sessions ({count}): the query and transaction sections are incomplete. Grant it pg_monitor; PostgreSQL before 10 and Greenplum 6 require a superuser."
+
 msgid "Сформирован"
 msgstr "Generated"
 

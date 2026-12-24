@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+from contextlib import contextmanager
 
 from django.test import override_settings
 
@@ -9,28 +10,42 @@ from db_statistics.views.pool import _fetch_db_row, _fetch_db_rows, _open_databa
 
 
 class LockedTableIntegrationTests(PostgresTestCase):
+    @contextmanager
+    def _locked_orders(self):
+        holder = self._target_connection()
+        holder.autocommit = False
+        # Страховка: если таймаут сломается, блокировка всё равно снимется через 8 с,
+        # и тест упадёт с понятным провалом, а не повиснет навсегда.
+        safety_release = threading.Timer(8, holder.rollback)
+        safety_release.start()
+        try:
+            with holder.cursor() as cursor:
+                cursor.execute(f"LOCK TABLE {SCHEMA}.orders IN ACCESS EXCLUSIVE MODE")
+            yield
+        finally:
+            safety_release.cancel()
+            holder.rollback()
+            holder.close()
+
     def test_request_on_locked_table_fails_fast_instead_of_hanging(self):
-        with override_settings(DB_LOCK_TIMEOUT_MS=500):
-            holder = self._target_connection()
-            holder.autocommit = False
-            # Страховка: если таймаут сломается, блокировка всё равно снимется через 8 с,
-            # и тест упадёт с понятным провалом, а не повиснет навсегда.
-            safety_release = threading.Timer(8, holder.rollback)
-            safety_release.start()
-            try:
-                with holder.cursor() as cursor:
-                    cursor.execute(f"LOCK TABLE {SCHEMA}.orders IN ACCESS EXCLUSIVE MODE")
-                started = time.monotonic()
-                response = self.post_json("/tables/sizes/", {"search": f"{SCHEMA}.orders"})
-                elapsed = time.monotonic() - started
-            finally:
-                safety_release.cancel()
-                holder.rollback()
-                holder.close()
+        with override_settings(DB_LOCK_TIMEOUT_MS=500), self._locked_orders():
+            started = time.monotonic()
+            _data, response = _query_or_error("Тест", lambda: _fetch_db_rows(self.connection, f"SELECT count(*) FROM {SCHEMA}.orders"))
+            elapsed = time.monotonic() - started
 
         self.assertEqual(response.status_code, 503)
-        self.assertIn("заблокирован", response.json()["message"])
+        self.assertIn("заблокирован", json.loads(response.content)["message"])
         self.assertLess(elapsed, 5)
+
+    def test_size_tabs_open_while_a_table_is_locked(self):
+        with self._locked_orders():
+            tables = {item["table_name"]: item for item in self.post_json("/tables/sizes/", {"search": f"{SCHEMA}."}).json()["tables"]}
+            statuses = {path: self.post_json(path).status_code for path in ("/databases/schemas/", "/databases/overview/", "/memory/overview/", "/views/list/", "/toast-tables/sizes/")}
+
+        self.assertEqual({name: item["is_locked"] for name, item in tables.items()}, {"orders": True, "documents": False, "small": False})
+        # Размер заблокированной таблицы — оценка по последнему ANALYZE, а не ноль.
+        self.assertGreater(tables["orders"]["size_bytes"], 0)
+        self.assertEqual(set(statuses.values()), {200}, statuses)
 
 
 class StatementTimeoutIntegrationTests(PostgresTestCase):

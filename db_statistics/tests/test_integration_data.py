@@ -8,7 +8,7 @@ def _names(items, key="table_name"):
 
 class TableListIntegrationTests(PostgresTestCase):
     def test_table_list_contains_seeded_tables(self):
-        response = self.post_json("/tables/sizes/")
+        response = self.post_json("/tables/sizes/", {"search": SCHEMA})
 
         self.assertEqual(response.status_code, 200)
         data = response.json()

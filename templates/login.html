@@ -19,6 +19,9 @@
         {% if error %}
             <div class="alert alert-danger" role="alert">{{ error }}</div>
         {% endif %}
+        {% if session_expired %}
+            <div class="alert alert-info" role="status">{% if LANGUAGE_CODE == 'en' %}Your session has ended. Please sign in again.{% else %}Сессия завершена. Войдите снова.{% endif %}</div>
+        {% endif %}
         <form method="post" novalidate>
             {% csrf_token %}
             <div class="form-field">

@@ -2,12 +2,12 @@ asgiref==3.12.1
 cffi==2.1.1
 charset-normalizer==3.5.1
 cryptography==50.0.1
-Django==6.1.1
+Django==6.1.4
 gunicorn==26.2.0
 Pillow==13.0.0
 psycopg2==2.9.13
 pycparser==3.0
 python-dotenv==1.2.3
 reportlab==5.0.1
-sqlparse==0.6.0
+sqlparse==0.6.1
 whitenoise==6.12.0

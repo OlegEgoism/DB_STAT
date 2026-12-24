@@ -1,12 +1,14 @@
 """Session/login state, per-request permission checks, and rate limiting."""
 
-from decimal import Decimal, InvalidOperation
+from datetime import timedelta
+from decimal import Decimal
 
 from django.conf import settings
 from django.core.cache import cache
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 
 from db_statistics.models import DBConnection, DBUser
 
@@ -35,17 +37,21 @@ def _load_current_db_user(request):
     if not user_id:
         return None
     try:
-        return DBUser.objects.get(pk=user_id, is_active=True)
+        user = DBUser.objects.get(pk=user_id, is_active=True)
     except DBUser.DoesNotExist:
         request.session.pop(settings.SESSION_USER_ID_KEY, None)
         return None
+    if not constant_time_compare(request.session.get(settings.SESSION_AUTH_HASH_KEY, ""), user.get_session_auth_hash()):
+        request.session.flush()
+        return None
+    return user
 
 
 def _session_duration_seconds(value):
     """Преобразует длительность сессии из часов в секунды"""
     try:
         seconds = int(Decimal(str(value)) * 60 * 60)
-    except (InvalidOperation, TypeError, ValueError):
+    except (ArithmeticError, TypeError, ValueError):
         return None
     if not settings.MIN_SESSION_DURATION_SECONDS <= seconds <= settings.MAX_SESSION_DURATION_SECONDS:
         return None
@@ -112,6 +118,11 @@ def _rate_limit_exceeded(key, limit, window_seconds):
     return current > limit
 
 
+def _recent_actions_exceeded(queryset, limit, window_seconds):
+    """То же ограничение по записям в базе: кэш у каждого процесса gunicorn свой, а база общая."""
+    return queryset.filter(created__gte=timezone.now() - timedelta(seconds=window_seconds)).count() >= limit
+
+
 def _rate_limit_response(action_description):
     """Единый ответ 429 для всех ограничений частоты."""
     return JsonResponse({"ok": False, "message": f"Слишком много запросов: {action_description}. Повторите позже."}, status=429)
@@ -129,7 +140,7 @@ def _get_connection_for_request(request, connection_id):
     """Получает доступное пользователю подключение по идентификатору"""
     try:
         return get_object_or_404(_available_connections(request), pk=connection_id)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, OverflowError) as exc:
         # A non-numeric id (pk is an IntegerField) raises ValueError before
         # get_object_or_404 gets a chance to turn "missing" into a clean 404 —
         # re-raising as Http404 keeps every caller's behavior the same for a

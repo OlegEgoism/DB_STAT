@@ -1,3 +1,5 @@
+from functools import partial
+
 from django.http import JsonResponse
 from django.views.decorators.http import require_http_methods
 from psycopg2 import sql
@@ -9,7 +11,20 @@ from db_statistics.views.auth import _current_db_user, _destructive_action_permi
 from db_statistics.views.formatting import _format_bytes
 from db_statistics.views.helpers import _read_json_body
 from db_statistics.views.pagination import _list_query_params, _multi_column_search_filter, _search_and_favorites_filter
-from db_statistics.views.pool import _fetch_db_resultsets, _fetch_db_rows, _open_database_connection, _query_or_error
+from db_statistics.views.pool import TargetServer, _fetch_db_rows, _open_database_connection, _query_or_error
+
+
+def _optional_int(value):
+    """Целое число или None, если значение неизвестно (например, у таблицы без статистики)."""
+    return None if value is None else int(value)
+
+
+def _split_page_and_chart(rows, offset, page_size):
+    """Делит ответ _page_and_chart_sql на страницу списка и объекты диаграммы: (страница, диаграмма, всего строк, общий размер)."""
+    page_rows = [row[4:] for row in rows if offset < row[0] <= offset + page_size]
+    chart_rows = [row[4:] for row in sorted(rows, key=lambda row: row[1]) if row[1] <= data_sql.CHART_ITEMS]
+    total_count, total_size_bytes = (int(rows[0][2]), int(rows[0][3])) if rows else (0, 0)
+    return page_rows, chart_rows, total_count, total_size_bytes
 
 
 @require_http_methods(["POST"])
@@ -23,19 +38,16 @@ def database_schema_sizes(request):
 
     where_sql, params = _search_and_favorites_filter(request, payload, db_connection, search, SCHEMA_SEARCH_COLUMNS, "schema", ("namespace.nspname",))
 
-    schema_sizes_query = data_sql.schema_sizes_sql(direction=direction, sort_column=sort_column, where_sql=where_sql)
+    schema_sizes_query = partial(data_sql.schema_sizes_sql, direction=direction, sort_column=sort_column, where_sql=where_sql)
 
-    schema_distribution_query = data_sql.schema_distribution_sql(where_sql=where_sql)
-
-    result, error_response = _query_or_error("Не удалось получить размеры схем", lambda: _fetch_db_resultsets(db_connection, (schema_sizes_query, [*params, page_size, offset]), (schema_distribution_query, params)))
+    rows, error_response = _query_or_error("Не удалось получить размеры схем", lambda: _fetch_db_rows(db_connection, schema_sizes_query, [*params, offset, offset + page_size]))
     if error_response:
         return error_response
-    rows, distribution_rows = result
+    page_rows, chart_rows, total_count, total_size_bytes = _split_page_and_chart(rows, offset, page_size)
 
-    schemas = [{"schema_name": row[0], "schema_owner": row[1], "table_count": int(row[2]), "size_bytes": int(row[3]), "table_size": row[4]} for row in rows]
-    schema_distribution = [{"schema_name": row[0], "size_bytes": int(row[1] or 0), "table_size": row[2]} for row in distribution_rows]
-    total_count = int(rows[0][5]) if rows else len(schema_distribution)
-    return JsonResponse({"ok": True, "schemas": schemas, "schema_distribution": schema_distribution, "page": page, "page_size": page_size, "total_count": total_count})
+    schemas = [{"schema_name": row[0], "schema_owner": row[1], "table_count": int(row[2]), "size_bytes": int(row[3]), "table_size": row[4]} for row in page_rows]
+    chart = [{"name": row[0], "size_bytes": int(row[3])} for row in chart_rows]
+    return JsonResponse({"ok": True, "schemas": schemas, "chart": chart, "total_size_bytes": total_size_bytes, "page": page, "page_size": page_size, "total_count": total_count})
 
 
 @require_http_methods(["POST"])
@@ -50,20 +62,38 @@ def database_table_sizes(request):
     )
 
     where_sql, params = _search_and_favorites_filter(request, payload, db_connection, search, TABLE_SEARCH_COLUMNS, "table", ("namespace.nspname", "table_class.relname"))
+    partitions_schema, partitions_table = str(payload.get("partitions_schema") or ""), str(payload.get("partitions_table") or "")
+    if partitions_table:
+        where_sql, params = f"{data_sql.PARTITIONS_OF_TABLE_SQL} {where_sql}", [partitions_schema, partitions_table, *params]
+    # Среди избранного могут быть отдельные партиции, поэтому там каждая строка — сам объект, а не вся его таблица.
+    merge_partitions = not partitions_table and not payload.get("favorites_only")
 
-    table_sizes_query = data_sql.table_sizes_sql(direction=direction, sort_column=sort_column, where_sql=where_sql)
+    table_sizes_query = partial(data_sql.table_sizes_sql, direction=direction, sort_column=sort_column, where_sql=where_sql, merge_partitions=merge_partitions)
 
-    table_distribution_query = data_sql.table_distribution_sql(where_sql=where_sql)
-
-    result, error_response = _query_or_error("Не удалось получить размеры таблиц", lambda: _fetch_db_resultsets(db_connection, (table_sizes_query, [*params, page_size, offset]), (table_distribution_query, params)))
+    rows, error_response = _query_or_error("Не удалось получить размеры таблиц", lambda: _fetch_db_rows(db_connection, table_sizes_query, [*params, offset, offset + page_size]))
     if error_response:
         return error_response
-    rows, distribution_rows = result
+    page_rows, chart_rows, total_count, total_size_bytes = _split_page_and_chart(rows, offset, page_size)
 
-    tables = [{"schema_name": row[0], "table_name": row[1], "table_owner": row[2], "size_bytes": int(row[3]), "table_size": row[4], "index_size_bytes": int(row[5]), "index_size": row[6], "index_count": int(row[7]), "row_count": int(row[8])} for row in rows]
-    table_distribution = [{"schema_name": row[0], "table_name": row[1], "size_bytes": int(row[2] or 0), "table_size": row[3]} for row in distribution_rows]
-    total_count = int(rows[0][9]) if rows else len(table_distribution)
-    return JsonResponse({"ok": True, "tables": tables, "table_distribution": table_distribution, "page": page, "page_size": page_size, "total_count": total_count})
+    tables = [
+        {
+            "schema_name": row[0],
+            "table_name": row[1],
+            "table_owner": row[2],
+            "size_bytes": int(row[3]),
+            "table_size": row[4],
+            "index_size_bytes": int(row[5]),
+            "index_size": row[6],
+            "index_count": int(row[7]),
+            "row_count": _optional_int(row[8]),
+            "is_row_count_partial": row[9],
+            "partition_count": int(row[10]),
+            "is_locked": row[11],
+        }
+        for row in page_rows
+    ]
+    chart = [{"name": f"{row[0]}.{row[1]}", "size_bytes": int(row[3])} for row in chart_rows]
+    return JsonResponse({"ok": True, "tables": tables, "chart": chart, "total_size_bytes": total_size_bytes, "page": page, "page_size": page_size, "total_count": total_count})
 
 
 @require_http_methods(["POST"])
@@ -87,13 +117,13 @@ def database_views_list(request):
         type_sql = "AND view_class.relkind = 'm'"
     where_sql, params = _search_and_favorites_filter(request, payload, db_connection, search, VIEW_SEARCH_COLUMNS, "view", ("namespace.nspname", "view_class.relname"))
 
-    views_query = data_sql.views_sql(direction=direction, sort_column=sort_column, type_sql=type_sql, where_sql=where_sql)
+    views_query = partial(data_sql.views_sql, direction=direction, sort_column=sort_column, type_sql=type_sql, where_sql=where_sql)
 
     rows, error_response = _query_or_error("Не удалось получить представления", lambda: _fetch_db_rows(db_connection, views_query, [*params, page_size, offset]))
     if error_response:
         return error_response
 
-    items = [{"schema_name": row[0], "view_name": row[1], "view_owner": row[2], "view_type": row[3], "size_bytes": int(row[4]), "view_size": row[5], "index_size_bytes": int(row[6]), "index_size": row[7], "row_count": int(row[8])} for row in rows]
+    items = [{"schema_name": row[0], "view_name": row[1], "view_owner": row[2], "view_type": row[3], "size_bytes": int(row[4]), "view_size": row[5], "index_size_bytes": int(row[6]), "index_size": row[7], "row_count": _optional_int(row[8]), "is_locked": row[13]} for row in rows]
     total_count = int(rows[0][9]) if rows else 0
     materialized_count = int(rows[0][10]) if rows else 0
     ordinary_count = int(rows[0][11]) if rows else 0
@@ -132,9 +162,7 @@ def distribution_tables(request):
     db_connection, error_response = _require_greenplum_connection(request, payload)
     if error_response:
         return error_response
-    tables_query = data_sql.tables_sql()
-
-    rows, error_response = _query_or_error("Не удалось получить список таблиц", lambda: _fetch_db_rows(db_connection, tables_query))
+    rows, error_response = _query_or_error("Не удалось получить список таблиц", lambda: _fetch_db_rows(db_connection, data_sql.distribution_tables_sql))
     if error_response:
         return error_response
 
@@ -142,13 +170,39 @@ def distribution_tables(request):
     return JsonResponse({"ok": True, "tables": tables})
 
 
+# При меньшем среднем числе строк на сегмент разброс случаен и о перекосе не говорит.
+MIN_ROWS_PER_SEGMENT_FOR_SKEW = 100
+
+
+def _distribution_metrics(counts, *, is_replicated=False):
+    """Показатели перекоса. skew_ratio равен None, если часть сегментов пуста: отношение к нулю не определено."""
+    total_rows = sum(counts)
+    min_rows, max_rows = min(counts, default=0), max(counts, default=0)
+    if min_rows:
+        skew_ratio = round(max_rows / min_rows, 2)
+    else:
+        skew_ratio = None if max_rows else 0
+    if not total_rows:
+        status = "нет строк"
+    elif is_replicated:
+        # На каждом сегменте полная копия: перекоса не бывает, а копии не складываются.
+        status, total_rows = "норм.", max_rows
+    elif total_rows < MIN_ROWS_PER_SEGMENT_FOR_SKEW * len(counts):
+        status = "мало строк"
+    elif skew_ratio is None or skew_ratio >= 1.5:
+        status = "высокий"
+    else:
+        status = "средний" if skew_ratio >= 1.2 else "норм."
+    return {"total_rows": total_rows, "used_segments": sum(1 for count in counts if count), "total_segments": len(counts), "min_rows": min_rows, "max_rows": max_rows, "avg_rows": round(sum(counts) / len(counts), 2) if counts else 0, "skew_ratio": skew_ratio, "status": status}
+
+
 @require_http_methods(["POST"])
 def distribution_info(request):
     """Возвращает распределение строк таблицы по сегментам."""
     payload = _read_json_body(request)
     connection_id = payload.get("id")
-    schema_name = (payload.get("schema_name") or "").strip()
-    table_name = (payload.get("table_name") or "").strip()
+    schema_name = str(payload.get("schema_name") or "")
+    table_name = str(payload.get("table_name") or "")
     if not connection_id:
         return JsonResponse({"ok": False, "message": "Подключение не выбрано"}, status=400)
     if not schema_name or not table_name:
@@ -157,37 +211,34 @@ def distribution_info(request):
     db_connection = _get_connection_for_request(request, connection_id)
     if not db_connection.is_greenplum_compatible:
         return _greenplum_only_error()
-    validate_query = data_sql.VALIDATE_SQL
-    distribution_query = data_sql.segment_distribution_sql(schema_name, table_name)
 
     def _fetch_distribution_rows():
         with _open_database_connection(db_connection) as connection:
             with connection.cursor() as cursor:
-                cursor.execute(validate_query, [schema_name, table_name])
-                if not cursor.fetchone():
+                cursor.execute(data_sql.distribution_table_sql(TargetServer(connection)), [schema_name, table_name])
+                table_row = cursor.fetchone()
+                if not table_row:
                     return None
-                cursor.execute(distribution_query)
-                return cursor.fetchall()
+                is_replicated = table_row[0] == "r"
+                cursor.execute(data_sql.PRIMARY_SEGMENTS_SQL)
+                segment_ids = [int(row[0]) for row in cursor.fetchall()]
+                if is_replicated:
+                    cursor.execute(data_sql.table_row_count_sql(schema_name, table_name))
+                    copy_rows = int(cursor.fetchone()[0])
+                    return True, {segment_id: copy_rows for segment_id in segment_ids}
+                cursor.execute(data_sql.segment_distribution_sql(schema_name, table_name))
+                # Сегменты без единой строки запрос не возвращает, поэтому список сегментов берётся из конфигурации.
+                return False, {**dict.fromkeys(segment_ids, 0), **{int(row[0]): int(row[1]) for row in cursor.fetchall()}}
 
-    rows, error_response = _query_or_error("Не удалось получить распределение", _fetch_distribution_rows)
+    result, error_response = _query_or_error("Не удалось получить распределение", _fetch_distribution_rows)
     if error_response:
         return error_response
-    if rows is None:
+    if result is None:
         return JsonResponse({"ok": False, "message": "Выбранная таблица не найдена"}, status=404)
 
-    segments = [{"segment_id": int(row[0]), "row_count": int(row[1])} for row in rows]
-    counts = [item["row_count"] for item in segments]
-    total_rows = sum(counts)
-    used_segments = sum(1 for count in counts if count > 0)
-    min_rows = min(counts) if counts else 0
-    max_rows = max(counts) if counts else 0
-    avg_rows = round(total_rows / len(counts), 2) if counts else 0
-    skew_ratio = round(max_rows / min_rows, 2) if min_rows else (float(max_rows) if max_rows else 0)
-    status = "высокий" if skew_ratio >= 1.5 else "средний" if skew_ratio >= 1.2 else "норм."
-
-    return JsonResponse(
-        {"ok": True, "schema_name": schema_name, "table_name": table_name, "segments": segments, "metrics": {"total_rows": total_rows, "used_segments": used_segments, "min_rows": min_rows, "max_rows": max_rows, "avg_rows": avg_rows, "skew_ratio": skew_ratio, "status": status}}
-    )
+    is_replicated, counts = result
+    segments = [{"segment_id": segment_id, "row_count": counts[segment_id]} for segment_id in sorted(counts)]
+    return JsonResponse({"ok": True, "schema_name": schema_name, "table_name": table_name, "is_replicated": is_replicated, "segments": segments, "metrics": _distribution_metrics([item["row_count"] for item in segments], is_replicated=is_replicated)})
 
 
 @require_http_methods(["POST"])
@@ -204,19 +255,16 @@ def database_temp_table_sizes(request):
     if search:
         where_sql, params = _multi_column_search_filter(search, TEMP_TABLE_SEARCH_COLUMNS)
 
-    temp_table_sizes_query = data_sql.temp_table_sizes_sql(direction=direction, sort_column=sort_column, where_sql=where_sql)
+    temp_table_sizes_query = partial(data_sql.temp_table_sizes_sql, direction=direction, sort_column=sort_column, where_sql=where_sql)
 
-    temp_table_distribution_query = data_sql.temp_table_distribution_sql(where_sql=where_sql)
-
-    result, error_response = _query_or_error("Не удалось получить временные таблицы", lambda: _fetch_db_resultsets(db_connection, (temp_table_sizes_query, [*params, page_size, offset]), (temp_table_distribution_query, params)))
+    rows, error_response = _query_or_error("Не удалось получить временные таблицы", lambda: _fetch_db_rows(db_connection, temp_table_sizes_query, [*params, offset, offset + page_size]))
     if error_response:
         return error_response
-    rows, distribution_rows = result
+    page_rows, chart_rows, total_count, total_size_bytes = _split_page_and_chart(rows, offset, page_size)
 
-    temp_tables = [{"schema_name": row[0], "table_name": row[1], "table_owner": row[2], "size_bytes": int(row[3]), "table_size": row[4], "session_label": row[5]} for row in rows]
-    temp_table_distribution = [{"schema_name": row[0], "table_name": row[1], "size_bytes": int(row[2] or 0), "table_size": row[3]} for row in distribution_rows]
-    total_count = int(rows[0][6]) if rows else len(temp_table_distribution)
-    return JsonResponse({"ok": True, "temp_tables": temp_tables, "temp_table_distribution": temp_table_distribution, "page": page, "page_size": page_size, "total_count": total_count})
+    temp_tables = [{"schema_name": row[0], "table_name": row[1], "table_owner": row[2], "size_bytes": int(row[3]), "table_size": row[4], "session_label": row[5]} for row in page_rows]
+    chart = [{"name": f"{row[0]}.{row[1]}", "size_bytes": int(row[3])} for row in chart_rows]
+    return JsonResponse({"ok": True, "temp_tables": temp_tables, "chart": chart, "total_size_bytes": total_size_bytes, "page": page, "page_size": page_size, "total_count": total_count})
 
 
 @require_http_methods(["POST"])
@@ -233,7 +281,7 @@ def database_toast_table_sizes(request):
     # Избранное общее с вкладкой «Таблицы»: ключ — таблица-владелец (схема + имя), а не TOAST-таблица.
     where_sql, params = _search_and_favorites_filter(request, payload, db_connection, search, TOAST_TABLE_SEARCH_COLUMNS, "table", ("parent_namespace.nspname", "parent.relname"))
 
-    toast_tables_query = data_sql.toast_tables_sql(direction=direction, sort_column=sort_column, where_sql=where_sql)
+    toast_tables_query = partial(data_sql.toast_tables_sql, direction=direction, sort_column=sort_column, where_sql=where_sql)
 
     rows, error_response = _query_or_error("Не удалось получить TOAST-таблицы", lambda: _fetch_db_rows(db_connection, toast_tables_query, [*params, page_size, offset]))
     if error_response:

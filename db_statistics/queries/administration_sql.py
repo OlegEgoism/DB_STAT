@@ -1,47 +1,27 @@
 """Запросы раздела «Администрирование»: память, обслуживание и роли БД."""
 
-from db_statistics.queries.common import EXCLUDED_SYSTEM_SCHEMAS_SQL
+from db_statistics.queries.common import relation_totals_ctes, setting_sql, table_stats_source
 
 
-def memory_sql():
+def memory_sql(server):
     """Текст запроса: значения передаются параметрами, не подставляются в текст."""
-    return f"""
-        WITH relation_sizes AS (
-            SELECT
-                table_class.oid,
-                table_class.relkind,
-                table_class.relpersistence,
-                namespace.nspname,
-                pg_total_relation_size(table_class.oid)::bigint AS total_size_bytes,
-                CASE
-                    WHEN table_class.relkind IN ('r', 'p', 'm')
-                    THEN pg_indexes_size(table_class.oid)::bigint
-                    ELSE 0::bigint
-                END AS index_size_bytes
-            FROM pg_catalog.pg_class AS table_class
-            JOIN pg_catalog.pg_namespace AS namespace
-                ON namespace.oid = table_class.relnamespace
-            WHERE table_class.relkind IN ('r', 'p', 'm')
-              AND namespace.nspname NOT IN {EXCLUDED_SYSTEM_SCHEMAS_SQL}
-              AND namespace.nspname NOT LIKE 'pg_toast%%'
-        )
+    return f"""{relation_totals_ctes(server)}
         SELECT
-            current_setting('gp_vmem_protect_limit', true) AS gp_vmem_protect_limit,
-            current_setting('shared_buffers', true) AS shared_buffers,
-            current_setting('work_mem', true) AS work_mem,
-            current_setting('maintenance_work_mem', true) AS maintenance_work_mem,
-            current_setting('statement_mem', true) AS statement_mem,
-            current_setting('max_statement_mem', true) AS max_statement_mem,
-            pg_database_size(%s)::bigint AS total_size_bytes,
-            COALESCE(SUM(index_size_bytes), 0)::bigint AS index_size_bytes,
-            GREATEST(pg_database_size(%s)::bigint - COALESCE(SUM(index_size_bytes), 0)::bigint, 0)::bigint AS data_size_without_indexes_bytes,
-            COALESCE(SUM(total_size_bytes) FILTER (WHERE relpersistence = 't' OR nspname LIKE 'pg_temp_%%'), 0)::bigint AS temp_table_size_bytes,
-            COALESCE(SUM(total_size_bytes) FILTER (WHERE relkind = 'm'), 0)::bigint AS materialized_view_size_bytes
-        FROM relation_sizes;
+            {setting_sql("gp_vmem_protect_limit")} AS gp_vmem_protect_limit,
+            {setting_sql("shared_buffers")} AS shared_buffers,
+            {setting_sql("work_mem")} AS work_mem,
+            {setting_sql("maintenance_work_mem")} AS maintenance_work_mem,
+            {setting_sql("statement_mem")} AS statement_mem,
+            {setting_sql("max_statement_mem")} AS max_statement_mem,
+            (SELECT pg_database_size(%s))::bigint AS total_size_bytes,
+            relation_totals.index_bytes,
+            relation_totals.temp_bytes,
+            relation_totals.materialized_bytes
+        FROM relation_totals;
     """
 
 
-def maintenance_sql(*, direction, sort_column, where_sql):
+def maintenance_sql(server, *, direction, sort_column, where_sql):
     """Текст запроса: значения передаются параметрами, не подставляются в текст."""
     return f"""
         WITH maintenance AS (
@@ -64,7 +44,7 @@ def maintenance_sql(*, direction, sort_column, where_sql):
                     WHEN last_autoanalyze IS NULL THEN last_analyze
                     ELSE GREATEST(last_analyze, last_autoanalyze)
                 END AS last_analyze_at
-            FROM pg_catalog.pg_stat_user_tables
+            FROM {table_stats_source(server)} AS table_stats
         )
         SELECT
             schemaname,
@@ -119,7 +99,7 @@ def roles_sql(*, direction, sort_column, where_sql):
             inherit,
             replication,
             connection_limit,
-            valid_until,
+            valid_until::text AS valid_until_text,
             member_count,
             COUNT(*) OVER() AS total_count,
             SUM(CASE WHEN superuser THEN 1 ELSE 0 END) OVER() AS superuser_count,

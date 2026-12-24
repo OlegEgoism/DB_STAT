@@ -6,6 +6,9 @@ from django.db import OperationalError, ProgrammingError
 from db_statistics.models import DBFavorite, DBPaginationSettings
 from db_statistics.views.auth import _current_db_user
 
+# Больший номер страницы — ошибка в запросе: смещение не поместилось бы в целое число базы.
+MAX_PAGE = 1_000_000
+
 
 def _pagination_page_sizes():
     """Возвращает размеры страниц из БД или безопасные значения первого запуска."""
@@ -28,18 +31,18 @@ def _list_query_params(payload, sort_columns, default_sort, *, default_page_size
         default_page_size = allowed_page_sizes[0]
     try:
         requested_page_size = int(payload.get("page_size") or default_page_size)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         requested_page_size = default_page_size
     page_size = requested_page_size if requested_page_size in allowed_page_sizes else default_page_size
     try:
-        page = max(int(payload.get("page") or 1), 1)
+        page = min(max(int(payload.get("page") or 1), 1), MAX_PAGE)
     except (TypeError, ValueError, OverflowError):
         page = 1
     offset = (page - 1) * page_size
     search = str(payload.get("search") or "").strip()
     sort = payload.get("sort") or default_sort
     direction = "ASC" if payload.get("direction") == "asc" else "DESC"
-    sort_column = sort_columns.get(sort, default_sort)
+    sort_column = sort_columns.get(str(sort), default_sort)
     return page, page_size, offset, search, sort_column, direction
 
 

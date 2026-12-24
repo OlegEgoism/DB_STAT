@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
-
 :root {
     color-scheme: light;
     --bg-primary: #ffffff;
@@ -535,6 +533,11 @@ body {
 .nav-item {
     display: flex;
     align-items: center;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    text-align: left;
     padding: 10px 14px;
     color: var(--text-secondary);
     text-decoration: none;
@@ -546,6 +549,11 @@ body {
     font-weight: 500;
     position: relative;
     gap: var(--space-3);
+}
+
+.nav-item:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: -2px;
 }
 
 .nav-item .nav-icon {
@@ -1225,6 +1233,12 @@ body {
     padding: 10px 12px;
 }
 
+.segment-health-badge {
+    font-size: 12px;
+    padding: 4px 10px;
+    white-space: normal;
+}
+
 .segment-metric .metric-name {
     color: var(--text-muted);
     font-size: 11px;
@@ -1735,15 +1749,20 @@ body {
 
 .maintenance-actions {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(max-content, 1fr));
     gap: 6px;
-    white-space: normal;
+}
+
+.maintenance-actions-column {
+    width: 250px;
 }
 
 .maintenance-actions .btn {
     margin: 0;
     min-width: 0;
-    white-space: normal;
+    padding: 4px 6px;
+    font-size: 11px;
+    white-space: nowrap;
 }
 
 .backend-terminate-actions {
@@ -1753,6 +1772,34 @@ body {
 
 .blocking-lock-actions {
     min-width: 180px;
+}
+
+.active-query-actions .btn {
+    display: block;
+    width: 100%;
+    padding: 5px 8px;
+    font-size: 12px;
+}
+
+.active-query-actions .btn + .btn {
+    margin-top: 5px;
+}
+
+.table-partitions-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--sidebar-border);
+    font-size: 13px;
+}
+
+.table-partitions-link {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    white-space: nowrap;
 }
 
 .blocking-lock-actions .btn {
@@ -3216,6 +3263,18 @@ body {
     table-layout: fixed;
 }
 
+/* Длинное имя без пробелов переносится внутри своей колонки, а не печатается поверх соседних. */
+.page .table-responsive > .table td {
+    overflow-wrap: anywhere;
+}
+
+/* На телефоне колонки не сжимаются до нечитаемых: страница прокручивается вбок. */
+@media (max-width: 768px) {
+    .page .table-responsive > .table:has(th:nth-child(5)) {
+        min-width: 760px;
+    }
+}
+
 .page .table-responsive thead th {
     position: sticky;
     top: 0;
@@ -3298,19 +3357,17 @@ body {
     box-shadow: inset 0 -1px 0 var(--sidebar-border);
 }
 
-.active-queries-col-actions { width: 130px; }
+/* Percentages for the same reason as in the sessions table below. */
+.active-queries-table th:nth-child(1) { width: 8%; }
+.active-queries-table th:nth-child(2) { width: 12%; }
+.active-queries-table th:nth-child(3) { width: 21%; }
+.active-queries-table th:nth-child(4) { width: 10%; }
+.active-queries-table th:nth-child(5) { width: 11%; }
+.active-queries-table th:nth-child(6) { width: 22%; }
+.active-queries-table th:nth-child(7) { width: 16%; }
 
-.active-query-terminate-btn {
-    white-space: nowrap;
-    padding: 6px 10px;
-    border-color: rgba(239, 68, 68, 0.35);
-    color: var(--accent-red);
-    font-size: 12px;
-}
-
-.active-query-terminate-btn:hover {
-    border-color: var(--accent-red);
-    background: rgba(239, 68, 68, 0.08);
+.active-queries-table td:nth-child(3) {
+    overflow-wrap: anywhere;
 }
 
 
@@ -3324,25 +3381,32 @@ body {
 
 .active-sessions-table th,
 .active-sessions-table td {
+    padding-left: 8px;
+    padding-right: 8px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+.active-sessions-table .status-badge {
+    padding: 2px 8px;
+    white-space: normal;
+}
+
 /* Percentages (not px) so the 11 columns always sum to the table's own
    100% width instead of forcing it past the page and into horizontal
    scroll — proportions kept close to the original 80-300px column widths. */
-.active-sessions-col-pid { width: 5%; }
-.active-sessions-col-user { width: 8%; }
+.active-sessions-col-pid { width: 7%; }
+.active-sessions-col-user { width: 10%; }
 .active-sessions-col-db { width: 7%; }
 .active-sessions-col-app { width: 9%; }
-.active-sessions-col-client { width: 8%; }
-.active-sessions-col-state { width: 7%; }
+.active-sessions-col-client { width: 11%; }
+.active-sessions-col-state { width: 11%; }
 .active-sessions-col-wait { width: 8%; }
 .active-sessions-col-type { width: 9%; }
-.active-sessions-col-session-duration { width: 7%; }
-.active-sessions-col-sql { width: 17%; }
-.active-sessions-col-actions { width: 15%; }
+.active-sessions-col-session-duration { width: 9%; }
+.active-sessions-col-sql { width: 9%; }
+.active-sessions-col-actions { width: 10%; }
 
 .active-session-terminate-btn {
     white-space: nowrap;

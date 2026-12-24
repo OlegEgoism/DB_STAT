@@ -18,7 +18,7 @@ docker run -d --name db-stat --restart unless-stopped -p 8000:8000 \
 
 - Replace `Europe/Minsk` with your own time zone.
 - Random strings: `openssl rand -hex 32`. Keep them: saved connection passwords cannot be decrypted without the same `DB_CONNECTION_ENCRYPTION_KEY`.
-- Without `INITIAL_ADMIN_PASSWORD` the administrator password is `admin`. Do not leave it.
+- Without `INITIAL_ADMIN_PASSWORD` the application generates the administrator password and shows it once in `docker logs`.
 - Data is kept in the `db-stat-data` volume. Without `-v` it goes to an anonymous volume, which is deleted together with the container when you use `--rm`.
 - Open http://localhost:8000 and sign in as `admin` (or the value of `INITIAL_ADMIN_LOGIN`).
 - The container applies migrations and missing indexes itself on every start.
@@ -56,9 +56,12 @@ docker start db-stat
 ## Common problems
 
 - **The page does not open.** Check `docker logs db-stat`. If port 8000 is busy, use `-p 8080:8000`.
-- **Opening by the server IP.** Add to the `docker run` command (the container must be recreated): `-e ALLOWED_HOSTS=<ip>,localhost -e CSRF_TRUSTED_ORIGINS=http://<ip>:8000`.
+- **Stopping during VACUUM or a report.** Docker waits 10 seconds by default. Give the job more time: `docker stop -t 40 db-stat`. An interrupted job starts again after launch, and its previous run on the database server is terminated.
+- **Other users' queries are not visible.** The connection role needs statistics rights: `GRANT pg_monitor TO <role>;` (PostgreSQL 10+, Greenplum/Greengage 7). On older versions only a superuser sees other users' queries.
+- **PgBouncer.** Connecting through it works, including `pool_mode = transaction`: the application sets its timeouts inside every transaction. The duration of VACUUM is then limited by the application itself and the lock wait limit does not apply, so a direct connection is more reliable for maintenance.
+- **Opening by the server IP.** Add to the `docker run` command (the container must be recreated): `-e ALLOWED_HOSTS=<ip>,localhost,127.0.0.1 -e CSRF_TRUSTED_ORIGINS=http://<ip>:8000`.
 - **Database on this computer.** In the connection use `localhost`: the application replaces it with the host address (`LOCALHOST_DB_HOST`, `host.docker.internal` in the image). Address `127.0.0.1` inside the container means the container itself.
-- **HTTP 503 «Превышен лимит соединений с целевой БД»** (the message is shown in Russian: connection limit exceeded). See "Connection budget" below.
+- **HTTP 503 "The connection limit for the target database is exceeded".** See "Connection budget" below.
 
 ## Settings
 
@@ -68,19 +71,21 @@ The full list is in [.env.example](../.env.example). Main ones:
 |---|---|---|
 | `SECRET_KEY` | an insecure string | Always set your own key |
 | `DB_CONNECTION_ENCRYPTION_KEY` | equal to `SECRET_KEY` | Set it separately before saving the first connection |
-| `INITIAL_ADMIN_PASSWORD` | `admin` | Set it on the first start |
+| `INITIAL_ADMIN_PASSWORD` | random (`admin` with `DEBUG=True`) | Set it on the first start |
 | `INITIAL_ADMIN_LOGIN`, `INITIAL_ADMIN_EMAIL` | `admin`, `admin@example.com` | If you need other values |
 | `TIME_ZONE` | `Europe/Minsk` | Set your own time zone: without it dates are shown in Europe/Minsk |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | If you open the application by a server IP or another name |
 | `CSRF_TRUSTED_ORIGINS` | derived from `ALLOWED_HOSTS` | Together with `ALLOWED_HOSTS`: full addresses with `http://` or `https://` |
 | `SECURE_PROXY_SSL_HEADER`, `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, `SECURE_SSL_REDIRECT` | `False` | Behind a reverse proxy with HTTPS set them to `True` |
+| `REPORT_RETENTION_DAYS` | `90` | How many days to keep finished PDF reports; `0` keeps them forever |
 | `LANGUAGE_CODE` | `ru` | Default interface language: `ru` or `en` |
 | `GUNICORN_WORKERS` | `3` | Number of worker processes in the container |
+| `GUNICORN_THREADS` | `8` | Threads per process: spare threads keep a hung database server from occupying them all |
 | `LOCALHOST_DB_HOST` | `127.0.0.1` (`host.docker.internal` in the image) | Address that replaces `localhost` in connections |
 
 ### Connection budget
 
-Each gunicorn worker keeps its own pool: up to `DB_CONNECTION_POOL_MAX_CONN` connections (default 10) per saved connection. Total on a target database ≈ `GUNICORN_WORKERS` × `DB_CONNECTION_POOL_MAX_CONN` × number of connections. This must fit into the target database's `max_connections`. When the pool is exhausted, the application responds with 503.
+Each gunicorn worker keeps its own pool: up to `DB_CONNECTION_POOL_MAX_CONN` connections (default 10) per saved connection. Total on a target database ≈ `GUNICORN_WORKERS` × `DB_CONNECTION_POOL_MAX_CONN` × number of connections. This must fit into the target database's `max_connections`. When the pool is exhausted, the application responds with 503. Connections that are not used for 2 minutes are closed.
 
 ## Development
 
@@ -152,6 +157,7 @@ Checks:
 ```bash
 make test      # tests without PostgreSQL (integration tests are skipped)
 make test-pg   # all tests against PostgreSQL: requires PG_TEST_PASSWORD; other PG_TEST_* variables as needed
+make test-gg GG=6   # all tests against Greengage 6 or 7 in Docker: requires PG_TEST_PASSWORD
 make lint      # ruff check
 make format    # ruff format
 ```
@@ -182,6 +188,7 @@ Full list with descriptions: `make help`.
 | `make run` | Start the development server |
 | `make admin` | Create the first administrator |
 | `make test` / `make test-pg` | Tests without PostgreSQL / all tests against PostgreSQL |
+| `make test-gg GG=6` | All tests against Greengage 6 or 7 in Docker |
 | `make lint` / `make format` | Check code / format code (ruff) |
 | `make docker-build` | Build the Docker image |
 | `make docker-run` / `make docker-stop` | Start / stop the container |

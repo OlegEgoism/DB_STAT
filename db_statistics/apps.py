@@ -1,11 +1,15 @@
+import logging
 import os
 import sys
 from threading import Timer
 
 from django.apps import AppConfig
 from django.conf import settings
+from django.contrib.auth.signals import user_logged_in
 from django.db import OperationalError, ProgrammingError
 from django.db.backends.signals import connection_created
+
+logger = logging.getLogger(__name__)
 
 
 def _enable_sqlite_wal(sender, connection, **kwargs):
@@ -39,6 +43,13 @@ def _sqlite_synchronous_mode():
     return mode if mode in {"FULL", "NORMAL", "EXTRA"} else "NORMAL"
 
 
+def _audit_admin_login(sender, request, user, **kwargs):
+    """Записывает вход в Django admin: у него своя форма, и view входа приложения его не видит."""
+    from db_statistics.views.audit import _write_audit
+
+    _write_audit("login", f"Вход в Django admin: login={user.login}; email={user.email}; role={user.role}", db_user=user)
+
+
 class DbStatisticsConfig(AppConfig):
     name = "db_statistics"
     verbose_name = "DB STAT"
@@ -48,6 +59,7 @@ class DbStatisticsConfig(AppConfig):
         from db_statistics import checks  # noqa: F401 — регистрирует проверки через @register()
 
         connection_created.connect(_enable_sqlite_wal)
+        user_logged_in.connect(_audit_admin_login)
 
         if _runs_background_sweep():
             Timer(0.5, _resubmit_queued_jobs).start()
@@ -78,6 +90,20 @@ def _running_tests():
     return len(sys.argv) > 1 and sys.argv[1] == "test"
 
 
+def _warn_about_unreadable_passwords():
+    """Сообщает в журнале о паролях, которые не читаются текущим ключом: иначе о смене ключа узнают по отказам подключений."""
+    from db_statistics.models import DBConnection, PasswordDecryptionError
+
+    unreadable = []
+    for connection in DBConnection.objects.filter(is_active=True):
+        try:
+            connection.get_password()
+        except PasswordDecryptionError:
+            unreadable.append(connection.name)
+    if unreadable:
+        logger.warning("Ключ шифрования изменился, пароли подключений нужно ввести заново: %s", ", ".join(unreadable))
+
+
 def _resubmit_queued_jobs():
     """Ставит на выполнение задачи, которые остались в статусе «В очереди».
 
@@ -88,6 +114,7 @@ def _resubmit_queued_jobs():
     выполняет только команда `recover_maintenance_jobs`, которую
     docker-entrypoint.sh запускает один раз до старта gunicorn.
     """
+    from db_statistics.cleanup import cleanup_if_due
     from db_statistics.job_locks import job_owner_alive
     from db_statistics.models import MaintenanceJob, ReportJob
     from db_statistics.views.maintenance import _submit_maintenance_job
@@ -111,3 +138,5 @@ def _resubmit_queued_jobs():
         _submit_maintenance_job(job_id)
     for job_id in report_job_ids:
         _submit_report_job(job_id)
+    cleanup_if_due()
+    _warn_about_unreadable_passwords()

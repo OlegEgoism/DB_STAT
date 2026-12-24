@@ -10,6 +10,13 @@ from db_statistics.models import DBAudit, DBConnection, DBFavorite, DBPagination
 SIDEBAR_TAB_LABELS = settings.SIDEBAR_TAB_LABELS
 
 
+class CreatedByAppMixin:
+    """Записи создаёт само приложение: в форме добавления все поля только для чтения, и она сохранила бы пустую запись."""
+
+    def has_add_permission(self, request):
+        return False
+
+
 class BaseAdmin(admin.ModelAdmin):
     """Базовые настройки"""
 
@@ -82,7 +89,7 @@ class DBUserAdmin(BaseAdmin):
 
 
 @admin.register(DBUserSidebarSettings)
-class DBUserSidebarSettingsAdmin(BaseAdmin):
+class DBUserSidebarSettingsAdmin(CreatedByAppMixin, BaseAdmin):
     """Настройки сайдбара"""
 
     list_display = ("user", "visible_tabs_display", "created", "updated")
@@ -99,7 +106,7 @@ class DBUserSidebarSettingsAdmin(BaseAdmin):
 
 
 @admin.register(DBConnection)
-class DBConnectionAdmin(BaseAdmin):
+class DBConnectionAdmin(CreatedByAppMixin, BaseAdmin):
     """Подключение"""
 
     list_display = ("name", "host", "port", "username", "database", "created_user", "users_count", "is_active", "created", "updated")
@@ -128,7 +135,7 @@ class DBConnectionAdmin(BaseAdmin):
 
 
 @admin.register(DBFavorite)
-class DBFavoriteAdmin(BaseAdmin):
+class DBFavoriteAdmin(CreatedByAppMixin, BaseAdmin):
     """Избранные объекты"""
 
     list_display = ("user", "connection", "object_type", "object_key", "created", "updated")
@@ -155,6 +162,16 @@ class DBAuditAdmin(admin.ModelAdmin):
     fields = ("username", "action_type", "info", "created")
     readonly_fields = ("username", "action_type", "info", "created")
     ordering = ("-created",)
+
+    # Журнал нельзя менять из интерфейса; старые записи удаляет команда purge_audit.
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     @admin.display(description="Информация")
     def short_info(self, obj):
@@ -187,7 +204,7 @@ class DBPaginationSettingsAdmin(BaseAdmin):
 
 
 @admin.register(MaintenanceJob)
-class MaintenanceJobAdmin(admin.ModelAdmin):
+class MaintenanceJobAdmin(CreatedByAppMixin, admin.ModelAdmin):
     """Фоновые операции обслуживания"""
 
     list_display = ("id", "operation", "connection", "schema_name", "table_name", "user", "status", "created", "finished")

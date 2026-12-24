@@ -1,14 +1,20 @@
 from django.http import JsonResponse
-from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from db_statistics.queries import performance_sql
+from db_statistics.queries.common import HIDDEN_SESSIONS_SQL
 from db_statistics.views.auth import _require_payload_connection
-from db_statistics.views.formatting import _duration_seconds, _format_duration
+from db_statistics.views.formatting import _duration_seconds, _format_duration, _format_local_datetime
 from db_statistics.views.helpers import _read_json_body
-from db_statistics.views.maintenance import _terminate_backend
+from db_statistics.views.maintenance import _stop_backend
 from db_statistics.views.pagination import _like_search_pattern
-from db_statistics.views.pool import _fetch_db_rows, _query_or_error
+from db_statistics.views.pool import _fetch_db_resultsets, _query_or_error
+
+
+def _fetch_with_hidden_count(db_connection, query, params):
+    """Строки запроса и число сессий, запросы которых роль подключения не видит: без него пустой список выглядел бы как простой сервера."""
+    rows, hidden = _fetch_db_resultsets(db_connection, (query, params), (HIDDEN_SESSIONS_SQL, None))
+    return rows, int(hidden[0][0])
 
 
 @require_http_methods(["POST"])
@@ -18,31 +24,48 @@ def active_queries(request):
     db_connection, error_response = _require_payload_connection(request, payload)
     if error_response:
         return error_response
-    username = (payload.get("username") or "").strip()
+    username = str(payload.get("username") or "").strip()
     username_pattern = _like_search_pattern(username) if username else ""
     active_queries_query = performance_sql.ACTIVE_QUERIES_SQL
 
-    rows, error_response = _query_or_error("Не удалось получить активные запросы", lambda: _fetch_db_rows(db_connection, active_queries_query, [username, username_pattern]))
+    result, error_response = _query_or_error("Не удалось получить активные запросы", lambda: _fetch_with_hidden_count(db_connection, active_queries_query, [username, username_pattern]))
     if error_response:
         return error_response
+    rows, hidden_sessions = result
 
     queries = []
     for row in rows:
         duration = row[4]
         queries.append({"pid": row[0], "username": row[1] or "—", "relation_name": row[2] or "—", "state": row[3] or "—", "duration": _format_duration(duration), "duration_seconds": _duration_seconds(duration), "sql": row[5] or "—"})
-    return JsonResponse({"ok": True, "queries": queries, "total_count": len(queries), "username": username})
+    return JsonResponse({"ok": True, "queries": queries, "total_count": len(queries), "hidden_sessions": hidden_sessions, "username": username})
+
+
+@require_http_methods(["POST"])
+def cancel_active_query(request):
+    """Отменяет только выполняющийся запрос: сессия пользователя остаётся открытой."""
+    return _stop_backend(
+        request,
+        require_active=True,
+        cancel_only=True,
+        invalid_pid_message="Указан некорректный PID запроса",
+        not_found_message=lambda pid: f"Активный запрос с PID {pid} не найден",
+        failed_message=lambda pid: f"Не удалось отменить запрос с PID {pid}",
+        success_message=lambda pid: f"Отмена запроса с PID {pid} отправлена",
+        audit_action_type="query_cancel",
+        audit_label="Отмена активного запроса",
+    )
 
 
 @require_http_methods(["POST"])
 def terminate_active_query(request):
-    """Завершает активный запрос по идентификатору процесса."""
-    return _terminate_backend(
+    """Завершает сессию, в которой выполняется активный запрос."""
+    return _stop_backend(
         request,
         require_active=True,
         invalid_pid_message="Указан некорректный PID запроса",
         not_found_message=lambda pid: f"Активный запрос с PID {pid} не найден",
-        failed_message=lambda pid: f"Не удалось завершить запрос с PID {pid}",
-        success_message=lambda pid: f"Запрос с PID {pid} завершён",
+        failed_message=lambda pid: f"Не удалось завершить сессию с PID {pid}",
+        success_message=lambda pid: f"Сессия с PID {pid} завершена",
         audit_action_type="query_terminate",
         audit_label="Завершение активного запроса",
     )
@@ -55,14 +78,15 @@ def active_sessions(request):
     db_connection, error_response = _require_payload_connection(request, payload)
     if error_response:
         return error_response
-    username = (payload.get("username") or "").strip()
+    username = str(payload.get("username") or "").strip()
     username_pattern = _like_search_pattern(username) if username else ""
-    state = (payload.get("state") or "").strip()
-    sessions_query = performance_sql.SESSIONS_SQL
+    state = str(payload.get("state") or "").strip()
+    sessions_query = performance_sql.sessions_sql
 
-    rows, error_response = _query_or_error("Не удалось получить активные сессии и подключения", lambda: _fetch_db_rows(db_connection, sessions_query, [username, username_pattern, state, state]))
+    result, error_response = _query_or_error("Не удалось получить активные сессии и подключения", lambda: _fetch_with_hidden_count(db_connection, sessions_query, [username, username_pattern, state, state]))
     if error_response:
         return error_response
+    rows, hidden_sessions = result
 
     sessions = []
     state_counts = {}
@@ -85,7 +109,7 @@ def active_sessions(request):
                 "application_name": row[3] or "—",
                 "client_addr": row_client,
                 "client_port": row[5] if row[5] is not None else "—",
-                "backend_start": (timezone.localtime(row[6]).strftime("%Y-%m-%d %H:%M:%S") if row[6] else "—"),
+                "backend_start": _format_local_datetime(row[6]),
                 "state": row_state,
                 "wait_event": " / ".join([part for part in [row[11], row[12]] if part]) or "—",
                 "backend_type": row[13] or "—",
@@ -94,6 +118,7 @@ def active_sessions(request):
                 "query_duration": _format_duration(query_duration),
                 "query_duration_seconds": _duration_seconds(query_duration),
                 "sql": row[16] or "—",
+                "can_terminate": row[17],
             }
         )
 
@@ -101,18 +126,18 @@ def active_sessions(request):
         "total": len(sessions),
         "active": state_counts.get("active", 0),
         "idle": state_counts.get("idle", 0),
-        "idle_in_transaction": state_counts.get("idle in transaction", 0),
+        "idle_in_transaction": sum(state_counts.get(state_name, 0) for state_name in performance_sql.IDLE_IN_TRANSACTION_STATES),
         "users": len(user_counts),
         "clients": len(client_counts),
         "states": [{"state": key, "count": value} for key, value in sorted(state_counts.items())],
     }
-    return JsonResponse({"ok": True, "sessions": sessions, "summary": summary, "total_count": len(sessions), "username": username, "state": state})
+    return JsonResponse({"ok": True, "sessions": sessions, "summary": summary, "total_count": len(sessions), "hidden_sessions": hidden_sessions, "username": username, "state": state})
 
 
 @require_http_methods(["POST"])
 def terminate_active_session(request):
     """Завершает пользовательскую сессию базы данных."""
-    return _terminate_backend(
+    return _stop_backend(
         request,
         require_active=False,
         invalid_pid_message="Указан некорректный PID сессии",
@@ -127,7 +152,7 @@ def terminate_active_session(request):
 @require_http_methods(["POST"])
 def terminate_lock_process(request):
     """Завершает заблокированный или блокирующий процесс."""
-    return _terminate_backend(
+    return _stop_backend(
         request,
         require_active=False,
         invalid_pid_message="Указан некорректный PID процесса блокировки",
@@ -142,7 +167,7 @@ def terminate_lock_process(request):
 @require_http_methods(["POST"])
 def terminate_idle_transaction(request):
     """Завершает процесс с простаивающей транзакцией."""
-    return _terminate_backend(
+    return _stop_backend(
         request,
         require_active=False,
         invalid_pid_message="Указан некорректный PID транзакции",
@@ -161,15 +186,16 @@ def blocking_locks(request):
     db_connection, error_response = _require_payload_connection(request, payload)
     if error_response:
         return error_response
-    blocked_username = (payload.get("blocked_username") or "").strip()
-    blocker_username = (payload.get("blocker_username") or "").strip()
+    blocked_username = str(payload.get("blocked_username") or "").strip()
+    blocker_username = str(payload.get("blocker_username") or "").strip()
     blocked_username_pattern = _like_search_pattern(blocked_username) if blocked_username else ""
     blocker_username_pattern = _like_search_pattern(blocker_username) if blocker_username else ""
-    blocking_locks_query = performance_sql.BLOCKING_LOCKS_SQL
+    blocking_locks_query = performance_sql.blocking_locks_sql
 
-    rows, error_response = _query_or_error("Не удалось получить блокировки", lambda: _fetch_db_rows(db_connection, blocking_locks_query, [blocked_username, blocked_username_pattern, blocker_username, blocker_username_pattern]))
+    result, error_response = _query_or_error("Не удалось получить блокировки", lambda: _fetch_with_hidden_count(db_connection, blocking_locks_query, [blocked_username, blocked_username_pattern, blocker_username, blocker_username_pattern]))
     if error_response:
         return error_response
+    rows, hidden_sessions = result
 
     locks = []
     for row in rows:
@@ -187,7 +213,7 @@ def blocking_locks(request):
                 "blocker_query": row[7] or "—",
             }
         )
-    return JsonResponse({"ok": True, "locks": locks, "total_count": len(locks), "blocked_username": blocked_username, "blocker_username": blocker_username})
+    return JsonResponse({"ok": True, "locks": locks, "total_count": len(locks), "hidden_sessions": hidden_sessions, "blocked_username": blocked_username, "blocker_username": blocker_username})
 
 
 @require_http_methods(["POST"])
@@ -197,13 +223,14 @@ def idle_transactions(request):
     db_connection, error_response = _require_payload_connection(request, payload)
     if error_response:
         return error_response
-    username = (payload.get("username") or "").strip()
+    username = str(payload.get("username") or "").strip()
     username_pattern = _like_search_pattern(username) if username else ""
     idle_transactions_query = performance_sql.IDLE_TRANSACTIONS_SQL
 
-    rows, error_response = _query_or_error("Не удалось получить транзакции", lambda: _fetch_db_rows(db_connection, idle_transactions_query, [username, username_pattern]))
+    result, error_response = _query_or_error("Не удалось получить транзакции", lambda: _fetch_with_hidden_count(db_connection, idle_transactions_query, [username, username_pattern]))
     if error_response:
         return error_response
+    rows, hidden_sessions = result
 
     transactions = []
     for row in rows:
@@ -221,4 +248,4 @@ def idle_transactions(request):
                 "sql": row[7] or "—",
             }
         )
-    return JsonResponse({"ok": True, "transactions": transactions, "total_count": len(transactions), "username": username})
+    return JsonResponse({"ok": True, "transactions": transactions, "total_count": len(transactions), "hidden_sessions": hidden_sessions, "username": username})

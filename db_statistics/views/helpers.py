@@ -25,6 +25,11 @@ def _connection_to_dict(connection):
     }
 
 
+def _storable_text(value):
+    """Убирает символы, которых не примет ни одна база: NUL и половинки суррогатных пар."""
+    return value.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+
+
 def _read_json_body(request):
     """Безопасно читает JSON-объект из тела запроса"""
     try:
@@ -32,4 +37,6 @@ def _read_json_body(request):
     except (UnicodeDecodeError, json.JSONDecodeError):
         return {}
     # JSON также допускает массивы и скаляры, но API ожидает только объект.
-    return payload if isinstance(payload, dict) else {}
+    if not isinstance(payload, dict):
+        return {}
+    return {key: _storable_text(value) if isinstance(value, str) else value for key, value in payload.items()}

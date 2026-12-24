@@ -1,8 +1,9 @@
 """Форматирование и разбор размеров и длительностей для отображения и отчётов.
 
-Модуль не зависит от Django и
-моделей: это чистые функции над значениями из PostgreSQL и psycopg2.
+Модуль не зависит от моделей: это чистые функции над значениями из PostgreSQL и psycopg2.
 """
+
+from django.utils import timezone
 
 
 def _parse_pg_size_to_bytes(value, default_unit="B"):
@@ -47,3 +48,8 @@ def _format_bytes(size_bytes):
             return f"{value:.2f} {unit}"
         value /= 1024
     return f"{value:.2f} ТБ"
+
+
+def _format_local_datetime(value, default="—"):
+    """Момент времени в часовом поясе приложения: сервер БД может жить в другом."""
+    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M:%S") if value else default

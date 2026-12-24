@@ -71,6 +71,7 @@ AUTH_USER_MODEL = "db_statistics.DBUser"
 AUTHENTICATION_BACKENDS = ["db_statistics.auth_backends.LockoutAwareModelBackend"]
 
 MIDDLEWARE = [
+    "db_statistics.middleware.HealthCheckMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -80,7 +81,11 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "db_statistics.middleware.SessionRequiredMiddleware",
 ]
+
+# Адреса, которые открываются без входа. «home» сама перенаправляет на вход, выбор языка есть на странице входа.
+PUBLIC_URL_NAMES = {"healthz", "home", "login", "logout", "language_settings", "page_not_found"}
 
 ROOT_URLCONF = "db.urls"
 
@@ -97,7 +102,9 @@ WSGI_APPLICATION = "db.wsgi.application"
 
 # Размер кэша страниц SQLite в КиБ: 16 МБ покрывают частые списки и индексы приложения.
 SQLITE_CACHE_KIB = int(os.getenv("SQLITE_CACHE_KIB", "16384"))
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": os.getenv("SQLITE_NAME", BASE_DIR / "db.sqlite3"), "OPTIONS": {"timeout": 20}}}
+# IMMEDIATE: транзакция сразу занимает право на запись. Иначе она начинается как чтение, и если в этот
+# момент пишет другой процесс, SQLite отвечает «database is locked», не дожидаясь timeout.
+DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": os.getenv("SQLITE_NAME", BASE_DIR / "db.sqlite3"), "OPTIONS": {"timeout": 20, "transaction_mode": "IMMEDIATE"}}}
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
@@ -112,7 +119,8 @@ TIME_ZONE = os.getenv("TIME_ZONE", "Europe/Minsk")
 USE_I18N = True
 USE_TZ = True
 
-DB_CONNECTION_ENCRYPTION_KEY = os.getenv("DB_CONNECTION_ENCRYPTION_KEY", SECRET_KEY)
+# Пустое значение, как в .env.example, означает «не задан».
+DB_CONNECTION_ENCRYPTION_KEY = os.getenv("DB_CONNECTION_ENCRYPTION_KEY") or SECRET_KEY
 
 STATIC_URL = os.getenv("STATIC_URL", "static/")
 STATICFILES_DIRS = [BASE_DIR / "static"]
@@ -146,12 +154,21 @@ DB_LOCK_TIMEOUT_MS = int(os.getenv("DB_LOCK_TIMEOUT_MS", "3000"))
 DB_STATEMENT_TIMEOUT_MS = int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "15000"))
 # Фоновые задачи (VACUUM/ANALYZE, PDF-отчёты) идут долго по своей природе, поэтому
 # им даётся отдельный, более длинный лимит на выполнение запроса.
+# Запас сверх statement_timeout, после которого приложение само прекращает ждать молчащий сервер,
+# и пауза, во время которой к такому серверу не обращаются (см. views/pool.py).
+DB_CLIENT_TIMEOUT_MARGIN_SECONDS = 3
+DB_NOT_RESPONDING_PAUSE_SECONDS = 15
 DB_BACKGROUND_LOCK_TIMEOUT_MS = int(os.getenv("DB_BACKGROUND_LOCK_TIMEOUT_MS", "30000"))
 DB_BACKGROUND_STATEMENT_TIMEOUT_MS = int(os.getenv("DB_BACKGROUND_STATEMENT_TIMEOUT_MS", "600000"))
+
+# Сколько дней хранить готовые PDF-отчёты; 0 — не удалять (см. db_statistics/cleanup.py).
+REPORT_RETENTION_DAYS = int(os.getenv("REPORT_RETENTION_DAYS", "90"))
 
 ADMIN_ROLE = "Администратор"
 
 SESSION_USER_ID_KEY = "db_user_id"
+# Отпечаток пароля в сессии: после смены пароля прежние сессии перестают действовать.
+SESSION_AUTH_HASH_KEY = "db_user_auth_hash"
 DEFAULT_SESSION_DURATION_HOURS = 8
 MIN_SESSION_DURATION_MINUTES = 10
 MAX_SESSION_DURATION_HOURS = 24

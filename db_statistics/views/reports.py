@@ -11,6 +11,7 @@ from xml.sax.saxutils import escape
 
 import psycopg2
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import DatabaseError, close_old_connections, connection
 from django.http import FileResponse, JsonResponse
 from django.utils import timezone, translation
@@ -22,12 +23,14 @@ from db_statistics.models import ReportJob
 from db_statistics.queries import report_sql
 from db_statistics.views.audit import _connection_audit_fields, _format_audit_details, _write_audit
 from db_statistics.views.auth import _current_db_user, _require_payload_connection
-from db_statistics.views.formatting import _format_bytes
+from db_statistics.views.formatting import _format_bytes, _format_local_datetime
 from db_statistics.views.helpers import _read_json_body
 from db_statistics.views.pool import _fetch_db_rows, _safe_db_error_message
 
 logger = logging.getLogger(__name__)
 _report_job_schema_lock = Lock()
+# Страница отчётов обновляет список каждые 5 секунд, поэтому он ограничен последними отчётами.
+REPORT_LIST_LIMIT = 200
 
 
 def _ensure_report_job_table():
@@ -134,7 +137,12 @@ def _register_fonts():
     from reportlab.pdfbase.ttfonts import TTFont
 
     windows_fonts = os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts")
-    candidates = [("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"), (os.path.join(windows_fonts, "arial.ttf"), os.path.join(windows_fonts, "arialbd.ttf"))]
+    macos_fonts = "/System/Library/Fonts/Supplemental"
+    candidates = [
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        (os.path.join(windows_fonts, "arial.ttf"), os.path.join(windows_fonts, "arialbd.ttf")),
+        (os.path.join(macos_fonts, "Arial.ttf"), os.path.join(macos_fonts, "Arial Bold.ttf")),
+    ]
     regular, bold = next(((regular, bold) for regular, bold in candidates if os.path.exists(regular) and os.path.exists(bold)), (None, None))
     if not regular:
         raise RuntimeError("Не найден шрифт DejaVu Sans или Arial для формирования PDF")
@@ -145,6 +153,8 @@ def _register_fonts():
 
 
 def _text(value, limit=500):
+    if isinstance(value, datetime) and timezone.is_aware(value):
+        value = _format_local_datetime(value)
     value = "—" if value in (None, "") else str(value)
     return escape(value[:limit] + ("…" if len(value) > limit else ""))
 
@@ -162,8 +172,8 @@ def _collect(db_connection, title, query, params=None):
 
 def _report_sections(db_connection):
     definitions = [
-        (_("Общая информация"), report_sql.REPORT_GENERAL_INFO_SQL, None, [_("Версия"), _("База данных"), _("Размер"), _("Кодировка"), _("Часовой пояс"), _("Запуск"), _("Время работы"), _("Подключения"), _("Максимум подключений")]),
-        (_("Размеры схем"), report_sql.REPORT_SCHEMA_SIZES_SQL, None, [_("Схема"), _("Владелец"), _("Таблиц"), _("Байт"), _("Размер")]),
+        (_("Общая информация"), report_sql.report_general_info_sql, None, [_("Версия"), _("База данных"), _("Размер"), _("Кодировка"), _("Часовой пояс"), _("Запуск"), _("Время работы"), _("Подключения"), _("Максимум подключений"), _("Сессий без доступа к запросам")]),
+        (_("Размеры схем"), report_sql.report_schema_sizes_sql, None, [_("Схема"), _("Владелец"), _("Таблиц"), _("Байт"), _("Размер")]),
         (
             _("Сводка производительности"),
             report_sql.REPORT_PERFORMANCE_SUMMARY_SQL,
@@ -188,16 +198,16 @@ def _report_sections(db_connection):
                 _("Статистика с"),
             ],
         ),
-        (_("Крупнейшие таблицы"), report_sql.REPORT_LARGEST_TABLES_SQL, None, [_("Схема"), _("Таблица"), _("Владелец"), _("Байт"), _("Размер"), _("Индексы, байт"), _("Индексы"), _("Строк")]),
-        (_("Временные таблицы"), report_sql.REPORT_TEMP_TABLES_SQL, None, [_("Схема"), _("Таблица"), _("Владелец"), _("Байт"), _("Размер")]),
+        (_("Крупнейшие таблицы"), report_sql.report_largest_tables_sql, None, [_("Схема"), _("Таблица"), _("Владелец"), _("Байт"), _("Размер"), _("Индексы, байт"), _("Индексы"), _("Строк"), _("Партиций")]),
+        (_("Временные таблицы"), report_sql.report_temp_tables_sql, None, [_("Схема"), _("Таблица"), _("Владелец"), _("Байт"), _("Размер")]),
         (_("Активные запросы"), report_sql.REPORT_ACTIVE_QUERIES_SQL, None, ["PID", _("Пользователь"), _("Состояние"), _("Длительность"), "SQL"]),
         (_("Активные сессии"), report_sql.REPORT_ACTIVE_SESSIONS_SQL, None, ["PID", _("Пользователь"), _("База"), _("Приложение"), _("Клиент"), _("Состояние"), _("Длительность")]),
-        (_("Блокировки"), report_sql.REPORT_LOCKS_SQL, None, [_("Заблокирован PID"), _("Пользователь"), _("Блокирует PID"), _("Пользователь"), _("Длительность"), "SQL"]),
+        (_("Блокировки"), report_sql.report_locks_sql, None, [_("Заблокирован PID"), _("Пользователь"), _("Блокирует PID"), _("Пользователь"), _("Длительность"), "SQL"]),
         (_("Незавершённые транзакции"), report_sql.REPORT_IDLE_TRANSACTIONS_SQL, None, ["PID", _("Пользователь"), _("Приложение"), _("Клиент"), _("Состояние"), _("Возраст"), "SQL"]),
-        (_("Ожидания сессий"), report_sql.REPORT_WAIT_EVENTS_SQL, None, [_("Тип ожидания"), _("Событие"), _("Сессий")]),
-        (_("Эффективность доступа к таблицам"), report_sql.REPORT_TABLE_ACCESS_SQL, None, [_("Схема"), _("Таблица"), _("Seq scan"), _("Index scan"), _("Индексы, %"), _("Живые"), _("Мёртвые"), _("Мёртвые, %"), "Autovacuum", "Autoanalyze"]),
+        (_("Ожидания сессий"), report_sql.report_wait_events_sql, None, [_("Тип ожидания"), _("Событие"), _("Сессий")]),
+        (_("Эффективность доступа к таблицам"), report_sql.report_table_access_sql, None, [_("Схема"), _("Таблица"), _("Seq scan"), _("Index scan"), _("Индексы, %"), _("Живые"), _("Мёртвые"), _("Мёртвые, %"), "Autovacuum", "Autoanalyze"]),
         (_("Память"), report_sql.REPORT_MEMORY_SQL, None, [_("Параметр"), _("Значение"), _("Единица")]),
-        (_("Обслуживание"), report_sql.REPORT_MAINTENANCE_SQL, None, [_("Схема"), _("Таблица"), _("Живые"), _("Мёртвые"), "VACUUM", "Autovacuum", "ANALYZE", "Autoanalyze"]),
+        (_("Обслуживание"), report_sql.report_maintenance_sql, None, [_("Схема"), _("Таблица"), _("Живые"), _("Мёртвые"), "VACUUM", "Autovacuum", "ANALYZE", "Autoanalyze"]),
         (_("Пользователи"), report_sql.REPORT_USERS_SQL, None, [_("Пользователь"), _("Вход"), "Superuser", _("Создание БД"), _("Создание ролей"), _("Лимит")]),
         (_("Группы"), report_sql.REPORT_GROUPS_SQL, None, [_("Группа"), _("Участников"), _("Участники")]),
     ]
@@ -271,13 +281,18 @@ def _performance_conclusion(sections):
     elif rollback_ratio >= 5:
         add(_("Внимание"), _("Доля откатов составляет {rollback_ratio:.1f}%.").format(rollback_ratio=rollback_ratio))
 
-    connections = number(summary, _("Подключения"))
+    # Предел общий для сервера, поэтому и подключения берутся со всего сервера, а не одной базы.
+    connections = number(general, _("Подключения"))
     max_connections = number(general, _("Максимум подключений"))
     connection_ratio = 100 * connections / max_connections if max_connections else 0
     if connection_ratio >= 90:
         add(_("Критично"), _("Использовано {connection_ratio:.1f}% доступных подключений.").format(connection_ratio=connection_ratio), 2)
     elif connection_ratio >= 75:
         add(_("Внимание"), _("Использовано {connection_ratio:.1f}% доступных подключений.").format(connection_ratio=connection_ratio))
+
+    hidden_sessions = int(number(general, _("Сессий без доступа к запросам")))
+    if hidden_sessions:
+        add(_("Внимание"), _("Роль подключения не видит запросы чужих сессий ({count}): разделы о запросах и транзакциях неполные. Выдайте ей pg_monitor; на PostgreSQL до 10 и Greenplum 6 нужны права суперпользователя.").format(count=hidden_sessions))
 
     deadlocks = int(number(summary, _("Deadlock")))
     if deadlocks:
@@ -379,11 +394,11 @@ def database_pdf_report(request):
     _ensure_report_job_table()
     if request.method == "GET":
         if not request.GET.get("job_id"):
-            jobs = ReportJob.objects.select_related("connection", "user").defer("content").filter(user=db_user).order_by("-created")
+            jobs = ReportJob.objects.select_related("connection", "user").defer("content").filter(user=db_user).order_by("-created")[:REPORT_LIST_LIMIT]
             return JsonResponse({"ok": True, "reports": [_serialize_report_job(job) for job in jobs]})
         try:
             job = ReportJob.objects.select_related("connection", "user").filter(pk=request.GET.get("job_id"), user=db_user).first()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, ValidationError):
             job = None
         if not job:
             return JsonResponse({"ok": False, "message": "Задача формирования отчёта не найдена"}, status=404)

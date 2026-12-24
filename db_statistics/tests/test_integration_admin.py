@@ -101,6 +101,11 @@ class FavoritesApiIntegrationTests(PostgresTestCase):
 
 
 class MonitoringOverviewIntegrationTests(PostgresTestCase):
+    def test_database_overview_is_ok(self):
+        data = self.post_json("/databases/overview/").json()
+
+        self.assertTrue(data["ok"], data)
+
     def test_memory_overview_is_ok(self):
         data = self.post_json("/memory/overview/").json()
 

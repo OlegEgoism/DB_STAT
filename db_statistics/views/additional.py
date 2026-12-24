@@ -2,8 +2,9 @@ import psycopg2
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, F, Q, Value, When
-from django.http import JsonResponse
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone, translation
 from django.utils.dateparse import parse_datetime
@@ -11,7 +12,8 @@ from django.utils.translation import gettext as _
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods
 
-from db_statistics.auth_backends import clear_login_failures, register_failed_login
+from db_statistics.auth_backends import begin_login_attempt, clear_login_failures, confirm_failed_login
+from db_statistics.cleanup import cleanup_if_due
 from db_statistics.models import DBAudit, DBConnection, DBFavorite, DBPaginationSettings, DBUser
 from db_statistics.views.audit import _audit_action_label, _audit_username, _connection_audit_info, _favorite_audit_info, _write_audit
 from db_statistics.views.auth import (
@@ -25,10 +27,11 @@ from db_statistics.views.auth import (
     _get_connection_for_request,
     _rate_limit_exceeded,
     _rate_limit_response,
+    _recent_actions_exceeded,
     _session_duration_seconds,
 )
 from db_statistics.views.helpers import _connection_to_dict, _read_json_body
-from db_statistics.views.pagination import _pagination_page_sizes
+from db_statistics.views.pagination import MAX_PAGE, _pagination_page_sizes
 from db_statistics.views.pool import _close_connection_pools_for, _safe_db_error_message, _test_connection_params
 from db_statistics.views.sidebar import _available_sidebar_tabs_for_user, _normalize_sidebar_sections, _normalize_sidebar_tabs, _sidebar_settings_audit_info, _sidebar_settings_for_user, _sidebar_settings_values_for_user, _user_payload
 
@@ -99,15 +102,19 @@ def login(request):
             error = _("Время сессии должно быть от {min_minutes} минут до {max_hours} часов").format(min_minutes=settings.MIN_SESSION_DURATION_MINUTES, max_hours=settings.MAX_SESSION_DURATION_HOURS)
         else:
             candidate = DBUser.objects.filter(Q(login=identifier_value) | Q(email=identifier_value), is_active=True).first()
-            if candidate and candidate.lockout_until and candidate.lockout_until > timezone.now():
-                error = _lockout_message(candidate.lockout_until)
+            attempt_number, lockout_until = begin_login_attempt(candidate) if candidate else (0, None)
+            if candidate and not attempt_number:
+                error = _lockout_message(lockout_until)
             elif candidate and candidate.check_password(password_value):
                 db_user = candidate
                 clear_login_failures(db_user)
             else:
                 error = invalid_credentials_message
-                if candidate:
-                    attempt_number, lockout_until = register_failed_login(candidate)
+                if not candidate:
+                    # Та же работа, что и при проверке пароля: по времени ответа нельзя узнать, есть ли такой логин.
+                    DBUser().set_password(password_value)
+                else:
+                    lockout_until = confirm_failed_login(candidate, attempt_number)
                     if lockout_until:
                         error = _lockout_message(lockout_until)
                     _write_audit("login", f"Неудачная попытка входа: login={candidate.login}; email={candidate.email}; попытка №{attempt_number}", db_user=candidate)
@@ -115,10 +122,12 @@ def login(request):
         if not error and db_user:
             request.session.cycle_key()
             request.session[settings.SESSION_USER_ID_KEY] = db_user.pk
+            request.session[settings.SESSION_AUTH_HASH_KEY] = db_user.get_session_auth_hash()
             request.session[settings.SESSION_EXPIRES_AT_KEY] = int(timezone.now().timestamp()) + session_duration_seconds
             request.session.set_expiry(session_duration_seconds)
             # В этом же запросе мог быть закэширован «нет пользователя» до входа.
             request.__dict__.pop("_db_stat_current_user", None)
+            cleanup_if_due()
             _write_audit("login", f"Пользователь вошёл в приложение: login={db_user.login}; email={db_user.email}; role={db_user.role}; session_duration={session_duration_seconds}s", db_user=db_user)
             return redirect("home")
 
@@ -127,6 +136,7 @@ def login(request):
         "login.html",
         {
             "error": error,
+            "session_expired": "expired" in request.GET and not error,
             "identifier_value": identifier_value,
             "session_duration_value": session_duration_value,
             "min_session_duration_hours": "0.1667",
@@ -174,6 +184,13 @@ def sidebar_settings(request):
     return JsonResponse({"ok": True, "available_tabs": available_tabs, "visible_tabs": visible_tabs, "section_order": section_order})
 
 
+def _pagination_setting_or_404(setting_id):
+    try:
+        return get_object_or_404(DBPaginationSettings, pk=setting_id)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise Http404("Некорректный идентификатор размера страницы") from exc
+
+
 @require_http_methods(["GET", "POST", "DELETE"])
 def pagination_settings(request):
     """Управляет вариантами размера страниц для администратора приложения."""
@@ -187,7 +204,7 @@ def pagination_settings(request):
     payload = _read_json_body(request)
     setting_id = payload.get("id")
     if request.method == "DELETE":
-        pagination_setting = get_object_or_404(DBPaginationSettings, pk=setting_id)
+        pagination_setting = _pagination_setting_or_404(setting_id)
         if DBPaginationSettings.objects.count() <= 1:
             return JsonResponse({"ok": False, "message": "Должен остаться хотя бы один размер страницы"}, status=400)
         pagination_setting.delete()
@@ -195,9 +212,9 @@ def pagination_settings(request):
 
     try:
         size = int(payload.get("size"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return JsonResponse({"ok": False, "message": "Укажите корректный размер страницы"}, status=400)
-    pagination_setting = get_object_or_404(DBPaginationSettings, pk=setting_id) if setting_id else DBPaginationSettings()
+    pagination_setting = _pagination_setting_or_404(setting_id) if setting_id else DBPaginationSettings()
     pagination_setting.size = size
     try:
         pagination_setting.save()
@@ -223,9 +240,10 @@ def favorites(request):
         return JsonResponse({"ok": True, "favorites": [{"object_type": item.object_type, "object_key": item.object_key} for item in queryset]})
 
     object_type = str(payload.get("object_type") or "").strip()
-    object_key = str(payload.get("object_key") or "").strip()
+    # Не обрезается: у функции без аргументов ключ кончается разделителем, а имя таблицы может кончаться пробелом.
+    object_key = str(payload.get("object_key") or "")
     valid_types = {value for value, _label in DBFavorite.OBJECT_TYPES}
-    if object_type not in valid_types or not object_key or len(object_key) > 512:
+    if object_type not in valid_types or not object_key.strip() or len(object_key) > 512:
         return JsonResponse({"ok": False, "message": "Некорректный объект избранного"}, status=400)
     favorite, created = DBFavorite.objects.get_or_create(user=db_user, connection=connection, object_type=object_type, object_key=object_key)
     if not created:
@@ -245,7 +263,6 @@ def language_settings(request):
         return JsonResponse({"ok": False, "message": _("Поддерживаются только языки RU и EN")}, status=400)
 
     translation.activate(language)
-    request.session["django_language"] = language
     response = JsonResponse({"ok": True, "language": language})
     response.set_cookie(settings.LANGUAGE_COOKIE_NAME, language, max_age=60 * 60 * 24 * 365, samesite="Lax")
     return response
@@ -273,7 +290,10 @@ def audit_events(request):
     for parameter, value in (("created_from", created_from_value), ("created_to", created_to_value)):
         if not value:
             continue
-        parsed_value = parse_datetime(value)
+        try:
+            parsed_value = parse_datetime(value)
+        except ValueError:
+            parsed_value = None
         if parsed_value is None:
             return JsonResponse({"ok": False, "message": "Некорректная дата и время"}, status=400)
         if timezone.is_naive(parsed_value):
@@ -305,12 +325,15 @@ def audit_events(request):
 
     try:
         requested_page_size = int(request.GET.get("page_size") or settings.PAGINATION_DEFAULT_PAGE_SIZE)
-    except (TypeError, ValueError):
+    except ValueError:
         requested_page_size = settings.PAGINATION_DEFAULT_PAGE_SIZE
     pagination_page_sizes = _pagination_page_sizes()
     default_page_size = settings.PAGINATION_DEFAULT_PAGE_SIZE if settings.PAGINATION_DEFAULT_PAGE_SIZE in pagination_page_sizes else pagination_page_sizes[0]
     page_size = requested_page_size if requested_page_size in pagination_page_sizes else default_page_size
-    page = max(int(request.GET.get("page") or 1), 1)
+    try:
+        page = min(max(int(request.GET.get("page") or 1), 1), MAX_PAGE)
+    except ValueError:
+        page = 1
     offset = (page - 1) * page_size
     order_by = sort
     if sort == "action_type":
@@ -326,6 +349,19 @@ def audit_events(request):
     return JsonResponse({"ok": True, "events": events, "actions": available_actions, "users": available_users, "page": page, "page_size": page_size, "total_count": total_count, "sort": sort, "direction": direction})
 
 
+def _is_filled(value):
+    return bool(str(value or "").strip())
+
+
+def _needs_new_password(connection, payload, port):
+    """Сохранённый пароль не отправляется на другой сервер: иначе его можно узнать, указав свой адрес."""
+    return not payload.get("password") and (str(payload["host"]).strip(), port) != (connection.host, connection.port)
+
+
+def _new_password_required_response():
+    return JsonResponse({"ok": False, "message": "Адрес сервера изменён: введите пароль заново"}, status=400)
+
+
 @require_http_methods(["GET", "POST"])
 def connections(request):
     """Возвращает список или сохраняет подключение к базе данных."""
@@ -338,7 +374,7 @@ def connections(request):
 
     payload = _read_json_body(request)
     required_fields = ["name", "host", "port", "database", "user"]
-    if any(not payload.get(field) for field in required_fields):
+    if any(not _is_filled(payload.get(field)) for field in required_fields):
         return JsonResponse({"ok": False, "message": "Заполните все обязательные поля"}, status=400)
     try:
         port = int(payload["port"])
@@ -347,7 +383,7 @@ def connections(request):
     if not 1 <= port <= 65535:
         return JsonResponse({"ok": False, "message": "Порт должен быть целым числом от 1 до 65535"}, status=400)
 
-    defaults = {"username": payload["user"].strip(), "db_type": payload.get("db_type") or "PostgreSQL", "is_active": True}
+    defaults = {"username": str(payload["user"]).strip(), "db_type": payload.get("db_type") or "PostgreSQL", "is_active": True}
     if payload.get("password"):
         defaults["password"] = payload["password"]
 
@@ -357,17 +393,23 @@ def connections(request):
         connection = _get_connection_for_request(request, payload["id"])
         if not db_user or connection.created_user_id != db_user.pk:
             return _connection_edit_permission_error()
-        connection.name = payload["name"].strip()
-        connection.host = payload["host"].strip()
+        if _needs_new_password(connection, payload, port):
+            return _new_password_required_response()
+        connection.name = str(payload["name"]).strip()
+        connection.host = str(payload["host"]).strip()
         connection.port = port
-        connection.database = payload["database"].strip()
+        connection.database = str(payload["database"]).strip()
         for field, value in defaults.items():
             setattr(connection, field, value)
-        connection.save()
+        try:
+            with transaction.atomic():
+                connection.save()
+        except IntegrityError:
+            return JsonResponse({"ok": False, "message": "Такое подключение уже есть: измените название, адрес, базу данных или пользователя"}, status=400)
         _write_audit("connection_update", _connection_audit_info("Изменение подключения", connection), db_user=_current_db_user(request))
         return JsonResponse({"ok": True, "created": False, "connection": _connection_to_dict(connection)})
 
-    lookup = {"name": payload["name"].strip(), "host": payload["host"].strip(), "port": port, "database": payload["database"].strip(), "username": defaults["username"]}
+    lookup = {"name": str(payload["name"]).strip(), "host": str(payload["host"]).strip(), "port": port, "database": str(payload["database"]).strip(), "username": defaults["username"]}
     existing_connection = DBConnection.objects.filter(**lookup).first()
     if existing_connection and existing_connection.created_user_id is not None and (not db_user or existing_connection.created_user_id != db_user.pk):
         return _connection_edit_permission_error()
@@ -387,12 +429,14 @@ def test_connection(request):
     """Проверяет доступность нового или сохранённого подключения."""
     db_user = _current_db_user(request)
     rate_limit_key = f"rl:test_connection:{db_user.pk if db_user else request.META.get('REMOTE_ADDR', 'unknown')}"
-    if _rate_limit_exceeded(rate_limit_key, settings.RATE_LIMIT_TEST_CONNECTION_MAX, settings.RATE_LIMIT_TEST_CONNECTION_WINDOW_SECONDS):
+    limit = (settings.RATE_LIMIT_TEST_CONNECTION_MAX, settings.RATE_LIMIT_TEST_CONNECTION_WINDOW_SECONDS)
+    recent_tests = DBAudit.objects.filter(username=_audit_username(db_user), action_type="connection_test")
+    if _rate_limit_exceeded(rate_limit_key, *limit) or _recent_actions_exceeded(recent_tests, *limit):
         return _rate_limit_response("проверка подключения")
 
     payload = _read_json_body(request)
     connection_id = payload.get("id")
-    has_inline_connection_data = all(payload.get(field) for field in ["name", "host", "port", "database", "user"])
+    has_inline_connection_data = all(_is_filled(payload.get(field)) for field in ["name", "host", "port", "database", "user"])
     if (not connection_id or has_inline_connection_data) and not _can_manage_connections(request):
         return _connection_permission_error()
 
@@ -407,21 +451,25 @@ def test_connection(request):
     if connection_id:
         connection = _get_connection_for_request(request, connection_id)
         if has_inline_connection_data:
-            params = {"host": payload["host"].strip(), "port": port, "database": payload["database"].strip(), "username": payload["user"].strip(), "password": payload.get("password") or connection.get_password(), "ssl": payload.get("ssl", True)}
-            name = payload["name"].strip()
+            if _needs_new_password(connection, payload, port):
+                return _new_password_required_response()
+            params = {"host": str(payload["host"]).strip(), "port": port, "database": str(payload["database"]).strip(), "username": str(payload["user"]).strip(), "password": payload.get("password") or None, "ssl": payload.get("ssl", True)}
+            name = str(payload["name"]).strip()
         else:
-            params = {"host": connection.host, "port": connection.port, "database": connection.database, "username": connection.username, "password": connection.get_password(), "ssl": payload.get("ssl", True)}
+            params = {"host": connection.host, "port": connection.port, "database": connection.database, "username": connection.username, "password": None, "ssl": payload.get("ssl", True)}
             name = connection.name
     else:
         required_fields = ["name", "host", "port", "database", "user"]
-        if any(not payload.get(field) for field in required_fields):
+        if any(not _is_filled(payload.get(field)) for field in required_fields):
             return JsonResponse({"ok": False, "message": "Заполните все обязательные поля"}, status=400)
-        params = {"host": payload["host"].strip(), "port": port, "database": payload["database"].strip(), "username": payload["user"].strip(), "password": payload.get("password", ""), "ssl": payload.get("ssl", True)}
-        name = payload["name"].strip()
+        params = {"host": str(payload["host"]).strip(), "port": port, "database": str(payload["database"]).strip(), "username": str(payload["user"]).strip(), "password": payload.get("password") or "", "ssl": payload.get("ssl", True)}
+        name = str(payload["name"]).strip()
 
     audit_user = db_user
     audit_connection = connection if connection_id else None
     try:
+        if params["password"] is None:
+            params["password"] = connection.get_password()
         _test_connection_params(**params)
     except psycopg2.Error as exc:
         safe_error = _safe_db_error_message(f"Не удалось подключиться к {name}", exc)

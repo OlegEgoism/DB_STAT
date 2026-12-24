@@ -12,7 +12,8 @@
     //   sortAttr (атрибут кнопок сортировки), colspan, itemsKey, countLabel | formatCount(items),
     //   emptyMessage, loadingMessage, notConnectedMessage, errorFallbackMessage,
     //   defaultDirection(sort), renderRow(item) -> html, renderSummary?(data | null),
-    //   filters? [{id, stateKey, param}] — необязательные фильтры-select (значение -> state -> параметр запроса)
+    //   filters? [{id, stateKey, param}] — необязательные фильтры-select (значение -> state -> параметр запроса),
+    //   extraParams?() — дополнительные параметры запроса
     // ============================
     class PagedTable {
         constructor(config) {
@@ -43,7 +44,7 @@
             };
             (config.filters || []).forEach(filter => { params[filter.param] = state[filter.stateKey]; });
             if (config.ids.favoritesFilter) params.favorites_only = state.favoritesOnly;
-            return params;
+            return Object.assign(params, config.extraParams?.());
         }
 
         refresh(conn = this.findActiveConnection()) {
@@ -80,7 +81,7 @@
             if (count) count.textContent = 'Нет данных';
             if (info) info.textContent = 'Страница 1 из 1';
             this.config.renderSummary?.(null);
-            if (tbody) tbody.innerHTML = `<tr><td colspan="${this.config.colspan}" class="text-muted">${escapeHtml(message)}</td></tr>`;
+            if (tbody) tbody.innerHTML = `<tr><td colspan="${this.config.colspan}" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
             this.updatePaginationButtons();
         }
 
@@ -101,7 +102,7 @@
             if (info) info.textContent = `Страница ${state.page} из ${totalPages}`;
             tbody.innerHTML = items.length
                 ? items.map(item => config.renderRow(item)).join('')
-                : `<tr><td colspan="${config.colspan}" class="text-muted">${escapeHtml(config.emptyMessage)}</td></tr>`;
+                : `<tr><td colspan="${config.colspan}" class="text-muted" data-i18n>${escapeHtml(config.emptyMessage)}</td></tr>`;
             this.updatePaginationButtons();
         }
 
@@ -187,7 +188,7 @@
     let currentSegmentsWarningHtml = '';
     let segmentsSortState = {column: 'segment', direction: 'asc'};
     let schemaSizesState = {page: 1, pageSize: defaultPaginationPageSize, totalCount: 0, sort: 'size_bytes', direction: 'desc', search: '', favoritesOnly: false};
-    let tableSizesState = {page: 1, pageSize: defaultPaginationPageSize, totalCount: 0, sort: 'size_bytes', direction: 'desc', search: '', favoritesOnly: false};
+    let tableSizesState = {page: 1, pageSize: defaultPaginationPageSize, totalCount: 0, sort: 'size_bytes', direction: 'desc', search: '', favoritesOnly: false, partitionsOf: null};
     let viewsState = {page: 1, pageSize: defaultPaginationPageSize, totalCount: 0, sort: 'schema_name', direction: 'asc', search: '', viewType: '', favoritesOnly: false};
     let functionsState = {page: 1, pageSize: defaultPaginationPageSize, totalCount: 0, sort: 'schema_name', direction: 'asc', search: '', favoritesOnly: false};
     let distributionTables = [];
@@ -197,6 +198,8 @@
     let currentDistributionTotalRows = 0;
     let distributionSortState = {column: 'segment_id', direction: 'asc'};
     let distributionRequestId = 0;
+    let distributionConnectionId = null;
+    const DISTRIBUTION_PICKER_LIMIT = 200;
     let distributionTablesRequestId = 0;
     let activeQueriesRequestId = 0;
     let activeQueriesState = {sort: 'duration_seconds', direction: 'desc', refreshInterval: 0, timer: null, username: '', inFlight: false};
@@ -260,12 +263,12 @@
                 <td>${escapeHtml(table.table_owner || '-')}</td>
                 <td>${escapeHtml(table.table_size || '-')}</td>
                 <td class="backend-terminate-actions">
-                    ${canRunDestructiveActions() ? `<button type="button" class="btn btn-sm btn-outline-danger temp-table-delete-btn" data-temp-table-schema="${escapeHtml(table.schema_name)}" data-temp-table-name="${escapeHtml(table.table_name)}" title="Удалить временную таблицу ${escapeHtml(table.schema_name)}.${escapeHtml(table.table_name)}" aria-label="Удалить временную таблицу ${escapeHtml(table.schema_name)}.${escapeHtml(table.table_name)}"><i class="fas fa-trash"></i> Удалить</button>` : '—'}
+                    ${canRunDestructiveActions() ? `<button type="button" class="btn btn-sm btn-outline-danger temp-table-delete-btn" data-i18n data-temp-table-schema="${escapeHtml(table.schema_name)}" data-temp-table-name="${escapeHtml(table.table_name)}" title="Удалить временную таблицу ${escapeHtml(table.schema_name)}.${escapeHtml(table.table_name)}" aria-label="Удалить временную таблицу ${escapeHtml(table.schema_name)}.${escapeHtml(table.table_name)}"><i class="fas fa-trash"></i> Удалить</button>` : '—'}
                 </td>
             </tr>
         `,
         renderSummary(data) {
-            updateTempTableDistributionChart(data ? (data.temp_table_distribution || data.temp_tables || []) : []);
+            updateSizeDistributionChart('tempTable', 'временным таблицам', data);
         }
     });
     const toastTablesState = {page: 1, pageSize: defaultPaginationPageSize, totalCount: 0, sort: 'toast_total_bytes', direction: 'desc', search: '', favoritesOnly: false};
@@ -326,7 +329,7 @@
             </tr>
         `,
         renderSummary(data) {
-            updateSchemaDistributionChart(data ? (data.schema_distribution || data.schemas || []) : []);
+            updateSizeDistributionChart('schema', 'схемам', data);
         }
     });
     const tableSizesPager = new PagedTable({
@@ -336,7 +339,8 @@
         sortAttr: 'data-table-sort',
         colspan: 8,
         itemsKey: 'tables',
-        countLabel: 'таблиц',
+        formatCount: items => `${items.length} из ${tableSizesState.totalCount} ${tableSizesState.partitionsOf ? 'партиций' : 'таблиц'}`,
+        extraParams: () => (tableSizesState.partitionsOf ? {partitions_schema: tableSizesState.partitionsOf.schemaName, partitions_table: tableSizesState.partitionsOf.tableName} : {}),
         emptyMessage: 'Таблицы не найдены',
         loadingMessage: 'Загрузка размеров таблиц...',
         notConnectedMessage: 'Выберите сохранённое подключение для загрузки размеров таблиц',
@@ -346,16 +350,16 @@
             <tr>
                 <td class="favorite-column">${favoriteButton('table', `${table.schema_name}\u001f${table.table_name}`, `${table.schema_name}.${table.table_name}`)}</td>
                 <td>${escapeHtml(table.schema_name || '-')}</td>
-                <td><strong>${escapeHtml(table.table_name || '-')}</strong></td>
+                <td><strong>${escapeHtml(table.table_name || '-')}</strong>${table.partition_count ? ` <button type="button" class="favorite-object-link table-partitions-link" data-i18n data-partitions-schema="${escapeHtml(table.schema_name)}" data-partitions-table="${escapeHtml(table.table_name)}" title="Показать партиции">Партиций: ${formatRowCount(table.partition_count)}</button>` : ''}</td>
                 <td>${escapeHtml(table.table_owner || '-')}</td>
-                <td>${escapeHtml(table.table_size || '-')}</td>
+                <td>${escapeHtml(table.table_size || '-')}${lockedSizeBadge(table.is_locked)}</td>
                 <td>${escapeHtml(table.index_size || '-')}</td>
                 <td>${formatRowCount(table.index_count)}</td>
-                <td>${formatRowCount(table.row_count)}</td>
+                <td>${formatRowEstimate(table.row_count, table.is_row_count_partial)}</td>
             </tr>
         `,
         renderSummary(data) {
-            updateTableDistributionChart(data ? (data.table_distribution || data.tables || []) : []);
+            updateSizeDistributionChart('table', 'таблицам', data);
         }
     });
     const viewsPager = new PagedTable({
@@ -378,10 +382,10 @@
                 <td>${escapeHtml(view.schema_name || '-')}</td>
                 <td><strong>${escapeHtml(view.view_name || '-')}</strong></td>
                 <td>${escapeHtml(view.view_owner || '-')}</td>
-                <td>${escapeHtml(view.view_type || '-')}</td>
-                <td>${escapeHtml(view.view_size || '-')}</td>
+                <td data-i18n>${escapeHtml(view.view_type || '-')}</td>
+                <td>${escapeHtml(view.view_size || '-')}${lockedSizeBadge(view.is_locked)}</td>
                 <td>${escapeHtml(view.index_size || '-')}</td>
-                <td>${formatRowCount(view.row_count)}</td>
+                <td>${view.view_type === 'Обычное' ? '—' : formatRowEstimate(view.row_count)}</td>
             </tr>
         `,
         renderSummary(data) {
@@ -455,6 +459,7 @@
     const distributionTablesApiUrl = '/distribution/tables/';
     const distributionInfoApiUrl = '/distribution/info/';
     const activeQueriesApiUrl = '/queries/active/';
+    const cancelActiveQueryApiUrl = '/queries/cancel/';
     const terminateActiveQueryApiUrl = '/queries/terminate/';
     const activeSessionsApiUrl = '/sessions/active/';
     const terminateActiveSessionApiUrl = '/sessions/terminate/';
@@ -686,7 +691,7 @@
             renderFavoritesPage();
             return Promise.resolve();
         }
-        return fetch(`${favoritesApiUrl}?id=${encodeURIComponent(connectionId)}`)
+        return apiFetch(`${favoritesApiUrl}?id=${encodeURIComponent(connectionId)}`)
             .then(response => response.ok ? response.json() : Promise.reject(new Error('Не удалось загрузить избранное')))
             .then(data => {
                 if (String(connectionId) !== String(activeConnectionId)) return;
@@ -712,11 +717,11 @@
         if (nextButton) nextButton.disabled = favoritesState.page >= totalPages;
         if (!tbody) return;
         if (!activeConnectionId) {
-            tbody.innerHTML = '<tr><td colspan="3" class="text-muted">Выберите подключение для просмотра избранных объектов</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="3" class="text-muted" data-i18n>Выберите подключение для просмотра избранных объектов</td></tr>';
             return;
         }
         if (!favoriteItems.length) {
-            tbody.innerHTML = '<tr><td colspan="3" class="text-muted">Для выбранного подключения нет избранных объектов</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="3" class="text-muted" data-i18n>Для выбранного подключения нет избранных объектов</td></tr>';
             return;
         }
         const typeLabels = {schema: 'Схема', table: 'Таблица', view: 'Представление', function: 'Функция', user: 'Пользователь', group: 'Группа'};
@@ -736,7 +741,7 @@
                 ? `${keyParts[0] || ''}.${keyParts[1] || ''}(${keyParts[2] || ''})`
                 : keyParts.join('.');
             const targetAttributes = `data-favorite-target-type="${escapeHtml(item.object_type)}" data-favorite-target-key="${escapeHtml(item.object_key)}"`;
-            return `<tr><td class="favorite-column">${favoriteButton(item.object_type, item.object_key, label)}</td><td><button type="button" class="favorite-object-link" ${targetAttributes}>${escapeHtml(typeLabels[item.object_type] || item.object_type)}</button></td><td><button type="button" class="favorite-object-link" ${targetAttributes}>${escapeHtml(label)}</button></td></tr>`;
+            return `<tr><td class="favorite-column">${favoriteButton(item.object_type, item.object_key, label)}</td><td><button type="button" class="favorite-object-link" data-i18n ${targetAttributes}>${escapeHtml(typeLabels[item.object_type] || item.object_type)}</button></td><td><button type="button" class="favorite-object-link" ${targetAttributes}>${escapeHtml(label)}</button></td></tr>`;
         }).join('');
     }
 
@@ -759,6 +764,7 @@
         };
         const target = targets[objectType];
         if (!target) return;
+        if (objectType === 'table') closeTablePartitions({refresh: false});
         const keyParts = String(objectKey || '').split('\u001f');
         const search = objectType === 'schema'
             ? keyParts[0]
@@ -769,7 +775,7 @@
         const searchInput = document.getElementById(target.input);
         const favoritesFilter = document.getElementById(target.filter);
         if (searchInput) searchInput.value = search;
-        if (favoritesFilter) favoritesFilter.value = 'favorites';
+        setFilterSelectValue(favoritesFilter, 'favorites');
         activatePage(target.page);
     }
 
@@ -821,6 +827,13 @@
         });
     }
 
+    // Меняет значение фильтра из кода: видимый список обновляется, а загрузка данных не запускается.
+    function setFilterSelectValue(select, value) {
+        if (!select) return;
+        select.value = value;
+        select.dispatchEvent(new Event('dbstat:sync'));
+    }
+
     // ============================
     // INIT
     // ============================
@@ -845,7 +858,7 @@
             toggle.className = 'filter-select__toggle';
             toggle.setAttribute('aria-haspopup', 'listbox');
             toggle.setAttribute('aria-expanded', 'false');
-            toggle.setAttribute('aria-label', select.getAttribute('aria-label') || 'Фильтр');
+            toggle.setAttribute('aria-label', select.getAttribute('aria-label') || translateInterfaceText('Фильтр'));
             const menu = document.createElement('div');
             menu.className = 'filter-select__menu';
             menu.setAttribute('role', 'listbox');
@@ -900,6 +913,7 @@
                 }
             });
             select.addEventListener('change', render);
+            select.addEventListener('dbstat:sync', render);
             new MutationObserver(render).observe(select, {childList: true, subtree: true});
             render();
         });
@@ -1295,7 +1309,7 @@
             idInput.value = '';
             cancelButton.hidden = true;
         };
-        const request = (method, payload) => fetch(paginationSettingsApiUrl, {
+        const request = (method, payload) => apiFetch(paginationSettingsApiUrl, {
             method,
             headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken')},
             body: payload ? JSON.stringify(payload) : undefined
@@ -1373,10 +1387,11 @@
             const pad = number => String(number).padStart(2, '0');
             return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
         };
-        const setFilterOptions = (select, values, labelFor = value => value) => {
+        // labelFor задан у служебных значений; названия подключений, баз и логины не переводятся.
+        const setFilterOptions = (select, values, labelFor = null) => {
             const selected = select.value;
             select.replaceChildren(new Option(translateInterfaceText('Все'), ''));
-            values.forEach(value => select.add(new Option(translateInterfaceText(labelFor(value)), value)));
+            values.forEach(value => select.add(new Option(labelFor ? translateInterfaceText(labelFor(value)) : value, value)));
             if (values.includes(selected)) select.value = selected;
         };
         const updateFilterOptions = () => {
@@ -1408,12 +1423,12 @@
             sortButton.setAttribute('aria-label', sortButton.dataset.direction === 'asc' ? 'Дата: сначала старые' : 'Дата: сначала новые');
             if (!sorted.length) {
                 const emptyMessage = reports.length ? 'Отчёты по фильтрам не найдены' : 'PDF-отчёты пока не создавались';
-                body.innerHTML = `<tr><td colspan="8" class="text-center text-muted py-4">${escapeHtml(translateInterfaceText(emptyMessage))}</td></tr>`;
+                body.innerHTML = `<tr><td colspan="8" class="text-center text-muted py-4" data-i18n>${escapeHtml(translateInterfaceText(emptyMessage))}</td></tr>`;
                 return;
             }
             body.innerHTML = pageReports.map(report => {
                 const download = report.download_url
-                    ? `<a class="btn btn-sm btn-outline-primary" href="${escapeHtml(report.download_url)}"><i class="fas fa-download" aria-hidden="true"></i> Скачать</a>`
+                    ? `<a class="btn btn-sm btn-outline-primary" data-i18n href="${escapeHtml(report.download_url)}"><i class="fas fa-download" aria-hidden="true"></i> Скачать</a>`
                     : '<span class="text-muted">—</span>';
                 const duration = report.duration_seconds == null ? '—' : `${Number(report.duration_seconds).toLocaleString()} с`;
                 return `<tr>
@@ -1422,22 +1437,22 @@
                     <td data-label="База данных">${escapeHtml(report.database || '—')}</td>
                     <td data-label="Пользователь">${escapeHtml(report.username || '—')}</td>
                     <td data-label="Язык">${escapeHtml(String(report.language || '—').toUpperCase())}</td>
-                    <td data-label="Статус"><span class="report-status report-status--${escapeHtml(report.status)}">${escapeHtml(statusLabels[report.status] || report.status)}</span></td>
-                    <td data-label="Длительность">${escapeHtml(duration)}</td>
+                    <td data-label="Статус"><span class="report-status report-status--${escapeHtml(report.status)}" data-i18n>${escapeHtml(statusLabels[report.status] || report.status)}</span></td>
+                    <td data-label="Длительность" data-i18n>${escapeHtml(duration)}</td>
                     <td data-label="Файл">${download}</td>
                 </tr>`;
             }).join('');
         };
         const load = async () => {
             try {
-                const response = await fetch(databasePdfReportApiUrl);
+                const response = await apiFetch(databasePdfReportApiUrl);
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok || data.ok === false) throw new Error(data.message || 'Не удалось загрузить PDF-отчёты');
                 reports = data.reports || [];
                 updateFilterOptions();
                 render();
             } catch (error) {
-                body.innerHTML = `<tr><td colspan="8" class="text-center text-danger py-4">${escapeHtml(error.message)}</td></tr>`;
+                body.innerHTML = `<tr><td colspan="8" class="text-center text-danger py-4" data-i18n>${escapeHtml(error.message)}</td></tr>`;
             }
         };
         sortButton.addEventListener('click', () => {
@@ -1856,14 +1871,14 @@
         updateConnectionSlotsChart([]);
         updateDatabaseActivityChart([]);
         if (version) version.textContent = message;
-        if (tbody) tbody.innerHTML = `<tr><td colspan="2" class="text-muted">${escapeHtml(message)}</td></tr>`;
-        if (memoryTbody) memoryTbody.innerHTML = `<tr><td colspan="2" class="text-muted">${escapeHtml(message)}</td></tr>`;
-        if (connectionTbody) connectionTbody.innerHTML = `<tr><td colspan="2" class="text-muted">${escapeHtml(message)}</td></tr>`;
-        if (rolesTbody) rolesTbody.innerHTML = `<tr><td colspan="2" class="text-muted">${escapeHtml(message)}</td></tr>`;
-        if (connectionSlotsTbody) connectionSlotsTbody.innerHTML = `<tr><td colspan="2" class="text-muted">${escapeHtml(message)}</td></tr>`;
-        if (basicSettingsTbody) basicSettingsTbody.innerHTML = `<tr><td colspan="2" class="text-muted">${escapeHtml(message)}</td></tr>`;
-        if (activityStatsTbody) activityStatsTbody.innerHTML = `<tr><td colspan="2" class="text-muted">${escapeHtml(message)}</td></tr>`;
-        if (extensionsTbody) extensionsTbody.innerHTML = `<tr><td colspan="4" class="text-muted">${escapeHtml(message)}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="2" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
+        if (memoryTbody) memoryTbody.innerHTML = `<tr><td colspan="2" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
+        if (connectionTbody) connectionTbody.innerHTML = `<tr><td colspan="2" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
+        if (rolesTbody) rolesTbody.innerHTML = `<tr><td colspan="2" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
+        if (connectionSlotsTbody) connectionSlotsTbody.innerHTML = `<tr><td colspan="2" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
+        if (basicSettingsTbody) basicSettingsTbody.innerHTML = `<tr><td colspan="2" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
+        if (activityStatsTbody) activityStatsTbody.innerHTML = `<tr><td colspan="2" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
+        if (extensionsTbody) extensionsTbody.innerHTML = `<tr><td colspan="4" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
     }
 
     function renderDatabaseOverview(data) {
@@ -1903,7 +1918,7 @@
         if (version) version.textContent = data.database_version || '—';
         if (basicSettingsTbody) {
             if (!basicSettings.length) {
-                basicSettingsTbody.innerHTML = '<tr><td colspan="2" class="text-muted">Нет данных об основных данных БД</td></tr>';
+                basicSettingsTbody.innerHTML = '<tr><td colspan="2" class="text-muted" data-i18n>Нет данных об основных данных БД</td></tr>';
             } else {
                 basicSettingsTbody.innerHTML = basicSettings.map(item => `
                     <tr>
@@ -1917,7 +1932,7 @@
         updateDatabaseActivityChart(activityStats);
         if (activityStatsTbody) {
             if (!activityStats.length) {
-                activityStatsTbody.innerHTML = '<tr><td colspan="2" class="text-muted">Нет данных об активности БД</td></tr>';
+                activityStatsTbody.innerHTML = '<tr><td colspan="2" class="text-muted" data-i18n>Нет данных об активности БД</td></tr>';
             } else {
                 activityStatsTbody.innerHTML = activityStats.map(item => `
                     <tr>
@@ -1929,7 +1944,7 @@
         }
         if (connectionTbody) {
             if (!connectionInfo.length) {
-                connectionTbody.innerHTML = '<tr><td colspan="2" class="text-muted">Нет данных о подключении</td></tr>';
+                connectionTbody.innerHTML = '<tr><td colspan="2" class="text-muted" data-i18n>Нет данных о подключении</td></tr>';
             } else {
                 connectionTbody.innerHTML = connectionInfo.map(item => `
                     <tr>
@@ -1941,7 +1956,7 @@
         }
         if (tbody) {
             if (!metrics.length) {
-                tbody.innerHTML = '<tr><td colspan="2" class="text-muted">Нет данных о размерах БД</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="2" class="text-muted" data-i18n>Нет данных о размерах БД</td></tr>';
             } else {
                 tbody.innerHTML = metrics.map(item => {
                     const formatted = formatDatabaseSize(item.size_bytes);
@@ -1956,7 +1971,7 @@
         }
         if (memoryTbody) {
             if (!memorySettings.length) {
-                memoryTbody.innerHTML = '<tr><td colspan="2" class="text-muted">Нет данных о параметрах памяти</td></tr>';
+                memoryTbody.innerHTML = '<tr><td colspan="2" class="text-muted" data-i18n>Нет данных о параметрах памяти</td></tr>';
             } else {
                 memoryTbody.innerHTML = memorySettings.map(item => `
                     <tr>
@@ -1968,7 +1983,7 @@
         }
         if (rolesTbody) {
             if (!roleCounts.length) {
-                rolesTbody.innerHTML = '<tr><td colspan="2" class="text-muted">Нет данных о пользователях и группах</td></tr>';
+                rolesTbody.innerHTML = '<tr><td colspan="2" class="text-muted" data-i18n>Нет данных о пользователях и группах</td></tr>';
             } else {
                 rolesTbody.innerHTML = roleCounts.map(item => `
                     <tr>
@@ -1980,7 +1995,7 @@
         }
         if (extensionsTbody) {
             if (!installedExtensions.length) {
-                extensionsTbody.innerHTML = '<tr><td colspan="4" class="text-muted">Нет установленных расширений</td></tr>';
+                extensionsTbody.innerHTML = '<tr><td colspan="4" class="text-muted" data-i18n>Нет установленных расширений</td></tr>';
             } else {
                 extensionsTbody.innerHTML = installedExtensions.map(item => `
                     <tr>
@@ -1995,7 +2010,7 @@
         updateConnectionSlotsChart(connectionSlots);
         if (connectionSlotsTbody) {
             if (!connectionSlots.length) {
-                connectionSlotsTbody.innerHTML = '<tr><td colspan="2" class="text-muted">Нет данных о слотах подключений</td></tr>';
+                connectionSlotsTbody.innerHTML = '<tr><td colspan="2" class="text-muted" data-i18n>Нет данных о слотах подключений</td></tr>';
             } else {
                 connectionSlotsTbody.innerHTML = connectionSlots.map(item => {
                     const value = item.key === 'usage_percent' && item.value !== null && item.value !== undefined
@@ -2079,6 +2094,8 @@
 
     function initActiveQueriesControls() {
         document.getElementById('activeQueriesTableBody')?.addEventListener('click', event => {
+            const cancelButton = event.target.closest('[data-active-query-cancel]');
+            if (cancelButton) cancelActiveQuery(cancelButton);
             const button = event.target.closest('[data-active-query-pid]');
             if (button) terminateActiveQuery(button);
         });
@@ -2117,7 +2134,7 @@
         const tbody = document.getElementById('activeQueriesTableBody');
         const count = document.getElementById('activeQueriesCount');
         if (count) count.textContent = 'Нет данных';
-        if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="text-muted">${escapeHtml(message)}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
     }
 
     function renderActiveQueries(data) {
@@ -2137,7 +2154,7 @@
             : `${queries.length} активных запросов`;
         if (!tbody) return;
         if (!queries.length) {
-            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 7 : 6}" class="text-muted">Активные запросы не найдены</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 7 : 6}" class="text-muted" data-i18n>Активные запросы не найдены</td></tr>`;
             return;
         }
         tbody.innerHTML = queries.map(query => `
@@ -2148,7 +2165,10 @@
                 <td><span class="status-badge up">${escapeHtml(query.state)}</span></td>
                 <td>${escapeHtml(query.duration)}</td>
                 <td style="max-width:360px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted);" title="${escapeHtml(query.sql)}">${escapeHtml(query.sql)}</td>
-                ${canRunDestructiveActions() ? `<td class="backend-terminate-actions"><button type="button" class="btn btn-sm btn-outline-danger active-query-terminate-btn" data-active-query-pid="${escapeHtml(query.pid)}" title="Завершить запрос PID ${escapeHtml(query.pid)}" aria-label="Завершить запрос PID ${escapeHtml(query.pid)}">Завершить</button></td>` : ''}
+                ${canRunDestructiveActions() ? `<td class="backend-terminate-actions active-query-actions">
+                    <button type="button" class="btn btn-sm btn-outline-warning" data-i18n data-active-query-cancel="${escapeHtml(query.pid)}" title="Отменить запрос PID ${escapeHtml(query.pid)}" aria-label="Отменить запрос PID ${escapeHtml(query.pid)}">Отменить запрос</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger" data-i18n data-active-query-pid="${escapeHtml(query.pid)}" title="Завершить сессию PID ${escapeHtml(query.pid)}" aria-label="Завершить сессию PID ${escapeHtml(query.pid)}">Завершить сессию</button>
+                </td>` : ''}
             </tr>
         `).join('');
     }
@@ -2157,7 +2177,23 @@
     // и не добавляют второй обработчик на кнопку подтверждения.
     let backendConfirmationPending = false;
 
-    function confirmBackendTermination(message) {
+    const TERMINATION_CONFIRMATION = {
+        heading: 'Подтверждение завершения',
+        note: 'Сессия пользователя будет закрыта целиком, незавершённая транзакция откатится.',
+        confirmLabel: 'Завершить'
+    };
+    const CANCEL_CONFIRMATION = {
+        heading: 'Подтверждение отмены запроса',
+        note: 'Прервётся только этот запрос, сессия пользователя останется открытой.',
+        confirmLabel: 'Отменить запрос'
+    };
+    const VACUUM_FULL_CONFIRMATION = {
+        heading: 'Подтверждение VACUUM FULL',
+        note: 'До конца операции таблица полностью заблокирована: её нельзя ни читать, ни изменять. На время работы нужно свободное место под полную копию таблицы.',
+        confirmLabel: 'Запустить VACUUM FULL'
+    };
+
+    function confirmBackendTermination(message, texts = TERMINATION_CONFIRMATION) {
         const modalElement = document.getElementById('backendTerminationModal');
         const messageElement = document.getElementById('backendTerminationModalMessage');
         const confirmButton = document.getElementById('backendTerminationConfirmBtn');
@@ -2166,6 +2202,9 @@
         backendConfirmationPending = true;
 
         messageElement.textContent = translateInterfaceText(message);
+        document.getElementById('backendTerminationModalHeading').textContent = translateInterfaceText(texts.heading);
+        document.getElementById('backendTerminationModalNote').textContent = translateInterfaceText(texts.note);
+        document.getElementById('backendTerminationConfirmLabel').textContent = translateInterfaceText(texts.confirmLabel);
         const modal = bootstrap.Modal.getOrCreateInstance(modalElement);
         return new Promise(resolve => {
             let resolved = false;
@@ -2190,10 +2229,10 @@
 
     // Кнопка блокируется на время окна подтверждения: повторный клик по ней ничего не открывает
     // и не отправляет второй запрос на завершение того же процесса. Если действие отменено, кнопка снова доступна.
-    function requestBackendTermination(button, message, action) {
+    function requestBackendTermination(button, message, action, texts = TERMINATION_CONFIRMATION) {
         if (button.disabled) return;
         button.disabled = true;
-        confirmBackendTermination(message).then(confirmed => {
+        confirmBackendTermination(message, texts).then(confirmed => {
             if (!confirmed) {
                 button.disabled = false;
                 return;
@@ -2202,11 +2241,29 @@
         });
     }
 
+    function cancelActiveQuery(button) {
+        const pid = button.dataset.activeQueryCancel;
+        const conn = connections.find(item => String(item.id) === String(activeConnectionId));
+        if (!conn) return;
+        requestBackendTermination(button, `Отменить запрос с PID ${pid}?`, () => {
+            connectionRequest(cancelActiveQueryApiUrl, {id: conn.id, pid: Number(pid)})
+                .then(data => {
+                    showToast(`✅ ${data.message}`);
+                    // Запрос прерывается не мгновенно, поэтому строка исчезнет, только когда сервер перестанет её показывать.
+                    refreshActiveQueriesAfterTermination(conn);
+                })
+                .catch(error => {
+                    button.disabled = false;
+                    showToast(`❌ ${error.message || 'Не удалось отменить запрос'}`);
+                });
+        }, CANCEL_CONFIRMATION);
+    }
+
     function terminateActiveQuery(button) {
         const pid = button.dataset.activeQueryPid;
         const conn = connections.find(item => String(item.id) === String(activeConnectionId));
         if (!conn || !/^\d+$/.test(String(conn.id)) || !/^\d+$/.test(String(pid))) return;
-        requestBackendTermination(button, `Завершить активный запрос с PID ${pid}?`, () => {
+        requestBackendTermination(button, `Завершить сессию с PID ${pid}?`, () => {
             button.disabled = true;
             connectionRequest(terminateActiveQueryApiUrl, {id: conn.id, pid: Number(pid)})
                 .then(data => {
@@ -2245,6 +2302,7 @@
             .then(data => {
                 if (requestId !== activeQueriesRequestId) return;
                 renderActiveQueries(data);
+                renderHiddenSessionsNotice('queries', data.hidden_sessions);
             })
             .catch(error => {
                 if (requestId !== activeQueriesRequestId) return;
@@ -2265,6 +2323,10 @@
             fastpath: 'Fast path'
         };
         return stateLabels[String(state || '').toLowerCase()] || state || '—';
+    }
+
+    function getSessionStateClass(state) {
+        return {active: 'up', 'idle in transaction': 'warning', 'idle in transaction (aborted)': 'down'}[state] || '';
     }
 
     function sortActiveSessions(sessions) {
@@ -2307,7 +2369,7 @@
             const item = document.getElementById(`activeSessionsSummary${key}`);
             if (item) item.textContent = '—';
         });
-        if (tbody) tbody.innerHTML = `<tr><td colspan="11" class="text-muted">${escapeHtml(message)}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="11" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
     }
 
     function renderActiveSessions(data) {
@@ -2333,11 +2395,11 @@
         });
         if (!tbody) return;
         if (!sessions.length) {
-            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 11 : 10}" class="text-muted">Активные сессии и подключения не найдены</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 11 : 10}" class="text-muted" data-i18n>Активные сессии и подключения не найдены</td></tr>`;
             return;
         }
         tbody.innerHTML = sessions.map(session => {
-            const stateClass = session.state === 'active' ? 'up' : (session.state === 'idle in transaction' ? 'warning' : '');
+            const stateClass = getSessionStateClass(session.state);
             const clientAddr = session.client_addr ?? '—';
             const clientPort = session.client_port ?? '—';
             const client = `${clientAddr}${clientPort !== '—' ? ':' + clientPort : ''}`;
@@ -2348,12 +2410,12 @@
                     <td>${escapeHtml(session.database)}</td>
                     <td>${escapeHtml(session.application_name)}</td>
                     <td>${escapeHtml(client)}</td>
-                    <td><span class="status-badge ${stateClass}">${escapeHtml(getActiveSessionStateLabel(session.state))}</span></td>
+                    <td><span class="status-badge ${stateClass}" data-i18n>${escapeHtml(getActiveSessionStateLabel(session.state))}</span></td>
                     <td>${escapeHtml(session.wait_event)}</td>
                     <td>${escapeHtml(session.backend_type)}</td>
                     <td>${escapeHtml(session.session_duration)}</td>
                     <td style="max-width:360px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted);" title="${escapeHtml(session.sql)}">${escapeHtml(session.sql)}</td>
-                    ${canRunDestructiveActions() ? `<td class="backend-terminate-actions"><button type="button" class="btn btn-sm btn-outline-danger active-session-terminate-btn" data-active-session-pid="${escapeHtml(session.pid)}" title="Завершить сессию PID ${escapeHtml(session.pid)}" aria-label="Завершить сессию PID ${escapeHtml(session.pid)}">Завершить</button></td>` : ''}
+                    ${canRunDestructiveActions() ? `<td class="backend-terminate-actions">${session.can_terminate ? `<button type="button" class="btn btn-sm btn-outline-danger active-session-terminate-btn" data-i18n data-active-session-pid="${escapeHtml(session.pid)}" title="Завершить сессию PID ${escapeHtml(session.pid)}" aria-label="Завершить сессию PID ${escapeHtml(session.pid)}">Завершить</button>` : '<span data-i18n title="Служебный процесс сервера">—</span>'}</td>` : ''}
                 </tr>
             `;
         }).join('');
@@ -2476,6 +2538,7 @@
             .then(data => {
                 if (requestId !== activeSessionsRequestId) return;
                 renderActiveSessions(data);
+                renderHiddenSessionsNotice('sessions', data.hidden_sessions);
             })
             .catch(error => {
                 if (requestId !== activeSessionsRequestId) return;
@@ -2502,7 +2565,7 @@
         const tbody = document.getElementById('blockingLocksTableBody');
         const count = document.getElementById('blockingLocksCount');
         if (count) count.textContent = 'Нет данных';
-        if (tbody) tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted">${escapeHtml(message)}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
     }
 
     function renderBlockingLocks(data) {
@@ -2515,7 +2578,7 @@
             : `${locks.length} блокировок`;
         if (!tbody) return;
         if (!locks.length) {
-            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted">Блокировки не найдены</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted" data-i18n>Блокировки не найдены</td></tr>`;
             return;
         }
         tbody.innerHTML = locks.map(lock => `
@@ -2524,13 +2587,13 @@
                 <td>${escapeHtml(lock.blocked_user)}</td>
                 <td>${escapeHtml(lock.blocked_duration)}</td>
                 <td style="max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted);" title="${escapeHtml(lock.blocked_query)}">${escapeHtml(lock.blocked_query)}</td>
-                <td><span class="text-warning"><strong>${escapeHtml(lock.blocker_pid)}</strong></span></td>
+                <td><span class="text-warning"><strong>${escapeHtml(lock.blocker_pid ?? '—')}</strong></span></td>
                 <td>${escapeHtml(lock.blocker_user)}</td>
                 <td>${escapeHtml(lock.blocker_duration)}</td>
-                <td style="max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted);" title="${escapeHtml(lock.blocker_query)}">${escapeHtml(lock.blocker_query)}</td>
+                <td ${lock.blocker_pid ? '' : 'data-i18n'} style="max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted);" title="${escapeHtml(lock.blocker_query)}">${escapeHtml(lock.blocker_query)}</td>
                 ${canRunDestructiveActions() ? `<td class="backend-terminate-actions blocking-lock-actions">
-                    <button type="button" class="btn btn-sm btn-outline-danger" data-lock-pid="${escapeHtml(lock.blocked_pid)}" title="Завершить заблокированный процесс PID ${escapeHtml(lock.blocked_pid)}">Завершить заблокированный</button>
-                    <button type="button" class="btn btn-sm btn-outline-danger" data-lock-pid="${escapeHtml(lock.blocker_pid)}" title="Завершить блокирующий процесс PID ${escapeHtml(lock.blocker_pid)}">Завершить блокирующий</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger" data-i18n data-lock-pid="${escapeHtml(lock.blocked_pid)}" title="Завершить заблокированный процесс PID ${escapeHtml(lock.blocked_pid)}">Завершить заблокированный</button>
+                    ${lock.blocker_pid ? `<button type="button" class="btn btn-sm btn-outline-danger" data-i18n data-lock-pid="${escapeHtml(lock.blocker_pid)}" title="Завершить блокирующий процесс PID ${escapeHtml(lock.blocker_pid)}">Завершить блокирующий</button>` : ''}
                 </td>` : ''}
             </tr>
         `).join('');
@@ -2591,6 +2654,7 @@
             .then(data => {
                 if (requestId !== blockingLocksRequestId) return;
                 renderBlockingLocks(data);
+                renderHiddenSessionsNotice('locks', data.hidden_sessions);
             })
             .catch(error => {
                 if (requestId !== blockingLocksRequestId) return;
@@ -2608,7 +2672,7 @@
         const tbody = document.getElementById('idleTransactionsTableBody');
         const count = document.getElementById('idleTransactionsCount');
         if (count) count.textContent = 'Нет данных';
-        if (tbody) tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted">${escapeHtml(message)}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
     }
 
     function renderIdleTransactions(data) {
@@ -2620,7 +2684,7 @@
             : `${transactions.length} транзакций`;
         if (!tbody) return;
         if (!transactions.length) {
-            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted">Транзакции не найдены</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted" data-i18n>Транзакции не найдены</td></tr>`;
             return;
         }
         tbody.innerHTML = transactions.map(transaction => `
@@ -2629,11 +2693,11 @@
                 <td>${escapeHtml(transaction.username)}</td>
                 <td>${escapeHtml(transaction.application_name)}</td>
                 <td>${escapeHtml(transaction.client_addr)}</td>
-                <td><span class="status-badge warning">${escapeHtml(transaction.state)}</span></td>
+                <td><span class="status-badge ${getSessionStateClass(transaction.state)}" data-i18n>${escapeHtml(getActiveSessionStateLabel(transaction.state))}</span></td>
                 <td>${escapeHtml(transaction.transaction_duration)}</td>
                 <td>${escapeHtml(transaction.idle_duration)}</td>
                 <td style="max-width:360px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted);" title="${escapeHtml(transaction.sql)}">${escapeHtml(transaction.sql)}</td>
-                ${canRunDestructiveActions() ? `<td class="backend-terminate-actions"><button type="button" class="btn btn-sm btn-outline-danger" data-transaction-pid="${escapeHtml(transaction.pid)}" title="Завершить транзакцию PID ${escapeHtml(transaction.pid)}">Завершить</button></td>` : ''}
+                ${canRunDestructiveActions() ? `<td class="backend-terminate-actions"><button type="button" class="btn btn-sm btn-outline-danger" data-i18n data-transaction-pid="${escapeHtml(transaction.pid)}" title="Завершить транзакцию PID ${escapeHtml(transaction.pid)}">Завершить</button></td>` : ''}
             </tr>
         `).join('');
     }
@@ -2687,6 +2751,7 @@
             .then(data => {
                 if (requestId !== idleTransactionsRequestId) return;
                 renderIdleTransactions(data);
+                renderHiddenSessionsNotice('transactions', data.hidden_sessions);
             })
             .catch(error => {
                 if (requestId !== idleTransactionsRequestId) return;
@@ -2734,8 +2799,8 @@
         if (settingsCount) settingsCount.textContent = 'Нет данных';
         if (usageCount) usageCount.textContent = 'Нет данных';
         updateMemorySizeMetricsChart([]);
-        if (sizeTbody) sizeTbody.innerHTML = `<tr><td colspan="2" class="text-muted">${escapeHtml(message)}</td></tr>`;
-        if (settingsTbody) settingsTbody.innerHTML = `<tr><td colspan="3" class="text-muted">${escapeHtml(message)}</td></tr>`;
+        if (sizeTbody) sizeTbody.innerHTML = `<tr><td colspan="2" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
+        if (settingsTbody) settingsTbody.innerHTML = `<tr><td colspan="3" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
         if (usageList) usageList.innerHTML = `<div class="text-muted">${escapeHtml(message)}</div>`;
     }
 
@@ -2755,7 +2820,7 @@
         updateMemorySizeMetricsChart(sizeMetrics);
         if (sizeTbody) {
             if (!sizeMetrics.length) {
-                sizeTbody.innerHTML = '<tr><td colspan="2" class="text-muted">Детализация размеров не найдена</td></tr>';
+                sizeTbody.innerHTML = '<tr><td colspan="2" class="text-muted" data-i18n>Детализация размеров не найдена</td></tr>';
             } else {
                 sizeTbody.innerHTML = sizeMetrics.map(item => `
                     <tr>
@@ -2767,7 +2832,7 @@
         }
         if (settingsTbody) {
             if (!settings.length) {
-                settingsTbody.innerHTML = '<tr><td colspan="3" class="text-muted">Параметры памяти не найдены</td></tr>';
+                settingsTbody.innerHTML = '<tr><td colspan="3" class="text-muted" data-i18n>Параметры памяти не найдены</td></tr>';
             } else {
                 settingsTbody.innerHTML = settings.map(item => `
                     <tr>
@@ -2877,7 +2942,7 @@
             .slice(0, 8);
         const maxMembers = Math.max(...topGroups.map(role => Number(role.member_count) || 0), 0);
         if (!topGroups.length) {
-            container.innerHTML = 'Нет данных';
+            container.textContent = translateInterfaceText('Нет данных');
             return;
         }
         container.innerHTML = topGroups.map(role => {
@@ -2899,14 +2964,14 @@
             <tr>
                 <td class="favorite-column">${favoriteButton(includeMembersCount ? 'group' : 'user', role.name, role.name)}</td>
                 <td><strong>${escapeHtml(role.name)}</strong></td>
-                <td>${escapeHtml(role.superuser)}</td>
-                <td>${escapeHtml(role.createdb)}</td>
-                <td>${escapeHtml(role.createrole)}</td>
-                <td>${escapeHtml(role.inherit)}</td>
-                <td>${escapeHtml(role.replication)}</td>
-                <td>${escapeHtml(role.connection_limit)}</td>
+                <td data-i18n>${escapeHtml(role.superuser)}</td>
+                <td data-i18n>${escapeHtml(role.createdb)}</td>
+                <td data-i18n>${escapeHtml(role.createrole)}</td>
+                <td data-i18n>${escapeHtml(role.inherit)}</td>
+                <td data-i18n>${escapeHtml(role.replication)}</td>
+                <td data-i18n>${escapeHtml(role.connection_limit)}</td>
                 ${includeMembersCount ? `<td>${escapeHtml(role.member_count)}</td>` : ''}
-                <td>${escapeHtml(role.valid_until)}</td>
+                <td data-i18n>${escapeHtml(role.valid_until)}</td>
             </tr>
         `;
     }
@@ -2926,10 +2991,10 @@
         const donut = document.getElementById('maintenanceRowsDonut');
         const donutSummary = document.getElementById('maintenanceRowsDonutSummary');
         const donutTable = document.getElementById('maintenanceRowsDonutTable');
-        if (heatmap) heatmap.textContent = 'Нет данных';
+        if (heatmap) heatmap.textContent = translateInterfaceText('Нет данных');
         if (donut) donut.style.setProperty('--maintenance-live-dead', '#e8eaee 0 100%');
         if (donutSummary) donutSummary.textContent = '—';
-        if (donutTable) donutTable.textContent = 'Выберите таблицу';
+        if (donutTable) donutTable.textContent = translateInterfaceText('Выберите таблицу');
     }
 
     function updateMaintenanceRowsDonut(table) {
@@ -2940,7 +3005,7 @@
         if (!table) {
             donut.style.setProperty('--maintenance-live-dead', '#e8eaee 0 100%');
             summary.textContent = '—';
-            tableLabel.textContent = 'Выберите таблицу';
+            tableLabel.textContent = translateInterfaceText('Выберите таблицу');
             return;
         }
         const liveRows = Number(table.live_rows) || 0;
@@ -2962,7 +3027,7 @@
             .sort((a, b) => (Number(b.dead_percent) || 0) - (Number(a.dead_percent) || 0))
             .slice(0, 20);
         if (!heatmapTables.length) {
-            container.textContent = 'Нет данных';
+            container.textContent = translateInterfaceText('Нет данных');
             return;
         }
         container.innerHTML = heatmapTables.map(table => {
@@ -2999,7 +3064,7 @@
         resetMaintenanceVisuals();
         if (count) count.textContent = 'Нет данных';
         if (info) info.textContent = 'Страница 1';
-        if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="text-muted">${escapeHtml(message)}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
         updatePaginationButtons(maintenanceStatsState, 'maintenancePrevPageBtn', 'maintenanceNextPageBtn');
     }
 
@@ -3027,7 +3092,7 @@
         updateMaintenanceVisuals(tables);
         if (!tbody) return;
         if (!tables.length) {
-            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 8 : 7}" class="text-muted">Статистика обслуживания не найдена</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 8 : 7}" class="text-muted" data-i18n>Статистика обслуживания не найдена</td></tr>`;
             return;
         }
         tbody.innerHTML = tables.map(table => {
@@ -3035,7 +3100,7 @@
             const deadClass = deadPercent >= 10 ? 'text-danger' : (deadPercent >= 1 ? 'text-warning' : 'text-success');
             const tableKey = getMaintenanceTableKey(table);
             const activeClass = tableKey === maintenanceStatsState.selectedTableKey ? ' active' : '';
-            const runningJob = Array.from(maintenanceJobs.values()).find(job => job.tableKey === tableKey && ['queued', 'running'].includes(job.status));
+            const runningJob = Array.from(maintenanceJobs.values()).find(job => String(job.connection_id) === String(activeConnectionId) && job.tableKey === tableKey && ['queued', 'running'].includes(job.status));
             return `
                 <tr class="maintenance-row-selectable${activeClass}" data-maintenance-table-key="${escapeHtml(tableKey)}">
                     <td>${escapeHtml(table.schema_name)}</td>
@@ -3043,14 +3108,14 @@
                     <td>${formatRowCount(table.live_rows)}</td>
                     <td>${formatRowCount(table.dead_rows)}</td>
                     <td><span class="${deadClass}">${deadPercent}%</span></td>
-                    <td>${escapeHtml(table.last_vacuum)}</td>
-                    <td>${escapeHtml(table.last_analyze)}</td>
+                    <td data-i18n>${escapeHtml(table.last_vacuum)}</td>
+                    <td data-i18n>${escapeHtml(table.last_analyze)}</td>
                     ${canRunDestructiveActions() ? `<td class="maintenance-actions">
                         <button class="btn btn-sm btn-outline-primary" type="button" data-maintenance-operation="vacuum" data-schema-name="${escapeHtml(table.schema_name)}" data-table-name="${escapeHtml(table.table_name)}" ${runningJob ? 'disabled' : ''}>VACUUM</button>
                         <button class="btn btn-sm btn-outline-danger" type="button" data-maintenance-operation="vacuum_full" data-schema-name="${escapeHtml(table.schema_name)}" data-table-name="${escapeHtml(table.table_name)}" ${runningJob ? 'disabled' : ''}>VACUUM FULL</button>
                         <button class="btn btn-sm btn-outline-success" type="button" data-maintenance-operation="analyze" data-schema-name="${escapeHtml(table.schema_name)}" data-table-name="${escapeHtml(table.table_name)}" ${runningJob ? 'disabled' : ''}>ANALYZE</button>
                         <button class="btn btn-sm btn-outline-info" type="button" data-maintenance-operation="explain_analyze" data-schema-name="${escapeHtml(table.schema_name)}" data-table-name="${escapeHtml(table.table_name)}" ${runningJob ? 'disabled' : ''}>EXPLAIN ANALYZE</button>
-                        ${runningJob ? `<span class="maintenance-job-running"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i> ${runningJob.status === 'queued' ? 'В очереди' : 'Выполняется'}</span>` : ''}
+                        ${runningJob ? `<span class="maintenance-job-running" data-i18n><i class="fas fa-spinner fa-spin" aria-hidden="true"></i> ${runningJob.status === 'queued' ? 'В очереди' : 'Выполняется'}</span>` : ''}
                     </td>` : ''}
                 </tr>
             `;
@@ -3066,7 +3131,16 @@
         tbody.querySelectorAll('[data-maintenance-operation]').forEach(button => {
             button.addEventListener('click', function (event) {
                 event.stopPropagation();
-                startMaintenanceOperation(this.dataset.schemaName, this.dataset.tableName, this.dataset.maintenanceOperation);
+                const {schemaName, tableName, maintenanceOperation} = this.dataset;
+                if (maintenanceOperation !== 'vacuum_full') {
+                    startMaintenanceOperation(schemaName, tableName, maintenanceOperation);
+                    return;
+                }
+                const connectionId = String(activeConnectionId);
+                confirmBackendTermination(`Запустить VACUUM FULL для ${schemaName}.${tableName}?`, VACUUM_FULL_CONFIRMATION).then(confirmed => {
+                    // Пока окно было открыто, подключение не должно было смениться: иначе операция ушла бы в другую БД.
+                    if (confirmed && String(activeConnectionId) === connectionId) startMaintenanceOperation(schemaName, tableName, maintenanceOperation);
+                });
             });
         });
     }
@@ -3093,7 +3167,7 @@
         if (clearAllButton) clearAllButton.disabled = dismissibleJobs.length === 0;
         if (!list) return;
         if (!visibleJobs.length) {
-            list.textContent = 'Нет фоновых операций';
+            list.textContent = translateInterfaceText('Нет фоновых операций');
             return;
         }
         const formatJobDateTime = value => {
@@ -3103,15 +3177,15 @@
         };
         list.innerHTML = visibleJobs.slice(0, 8).map(job => {
             const labels = {queued: 'В очереди', running: 'Выполняется', completed: 'Завершено', failed: 'Ошибка'};
-            const clearButton = ['queued', 'running'].includes(job.status) ? '' : `<button class="background-job-clear" type="button" data-background-job-clear="${escapeHtml(job.id)}" title="Очистить операцию" aria-label="Очистить операцию"><i class="fas fa-times" aria-hidden="true"></i></button>`;
+            const clearButton = ['queued', 'running'].includes(job.status) ? '' : `<button class="background-job-clear" type="button" data-i18n data-background-job-clear="${escapeHtml(job.id)}" title="Очистить операцию" aria-label="Очистить операцию"><i class="fas fa-times" aria-hidden="true"></i></button>`;
             if (job.kind === 'report') {
-                const download = job.download_url ? `<a class="background-job-download" href="${escapeHtml(job.download_url)}"><i class="fas fa-download"></i> Отчет PDF</a>` : '';
+                const download = job.download_url ? `<a class="background-job-download" data-i18n href="${escapeHtml(job.download_url)}"><i class="fas fa-download"></i> Отчет PDF</a>` : '';
                 return `<div class="background-job-item">
                     ${clearButton}
-                    <b>PDF-отчёт</b>
-                    <small>${escapeHtml(job.connection_name)} · ${escapeHtml(labels[job.status] || job.status)}</small>
-                    <small><span class="background-job-user-label">Пользователь:</span> ${escapeHtml(job.username || '—')}</small>
-                    <dl class="background-job-times">
+                    <b data-i18n>PDF-отчёт</b>
+                    <small>${escapeHtml(job.connection_name)} · <span data-i18n>${escapeHtml(labels[job.status] || job.status)}</span></small>
+                    <small><span class="background-job-user-label" data-i18n>Пользователь:</span> ${escapeHtml(job.username || '—')}</small>
+                    <dl class="background-job-times" data-i18n>
                         <div><dt>Начало</dt><dd>${escapeHtml(formatJobDateTime(job.started))}</dd></div>
                         <div><dt>Окончание</dt><dd>${escapeHtml(formatJobDateTime(job.finished))}</dd></div>
                     </dl>${download}
@@ -3120,9 +3194,9 @@
             return `<div class="background-job-item">
                 ${clearButton}
                 <b>${escapeHtml(getMaintenanceOperationLabel(job.operation))}</b> · ${escapeHtml(job.schema_name)}.${escapeHtml(job.table_name)}
-                <small>${escapeHtml(job.connection_name)} · ${escapeHtml(labels[job.status] || job.status)}</small>
-                <small><span class="background-job-user-label">Пользователь:</span> ${escapeHtml(job.username || '—')}</small>
-                <dl class="background-job-times">
+                <small>${escapeHtml(job.connection_name)} · <span data-i18n>${escapeHtml(labels[job.status] || job.status)}</span></small>
+                <small><span class="background-job-user-label" data-i18n>Пользователь:</span> ${escapeHtml(job.username || '—')}</small>
+                <dl class="background-job-times" data-i18n>
                     <div><dt>Начало</dt><dd>${escapeHtml(formatJobDateTime(job.started))}</dd></div>
                     <div><dt>Окончание</dt><dd>${escapeHtml(formatJobDateTime(job.finished))}</dd></div>
                 </dl>
@@ -3337,53 +3411,47 @@
     }
 
 
-    function updateSchemaDistributionChart(schemas = []) {
-        const donut = document.getElementById('schemaDistributionDonut');
-        const summary = document.getElementById('schemaDistributionSummary');
-        const legend = document.getElementById('schemaDistributionLegend');
+    // Кольцевая диаграмма размеров: сервер присылает крупнейшие объекты и общий размер, остальные — одна доля.
+    function updateSizeDistributionChart(prefix, subject, data) {
+        const donut = document.getElementById(`${prefix}DistributionDonut`);
+        const summary = document.getElementById(`${prefix}DistributionSummary`);
+        const legend = document.getElementById(`${prefix}DistributionLegend`);
         if (!donut || !summary || !legend) return;
 
         const colors = ['#4f8cff', '#8b5cf6', '#22c55e', '#f59e0b', '#06b6d4', '#ec4899', '#f97316', '#ef4444', '#8a9bb0'];
-        const normalized = schemas
-            .map(schema => ({
-                name: schema.schema_name || '—',
-                sizeBytes: Number(schema.size_bytes) || 0,
-                tableSize: schema.table_size || `${formatDatabaseSize(schema.size_bytes).value} ${formatDatabaseSize(schema.size_bytes).unit}`
-            }))
-            .filter(schema => schema.sizeBytes > 0);
-        const totalBytes = normalized.reduce((sum, schema) => sum + schema.sizeBytes, 0);
+        const formatSize = sizeBytes => {
+            const {value, unit} = formatDatabaseSize(sizeBytes);
+            return `${value} ${unit}`;
+        };
+        const items = (data?.chart || []).map(item => ({name: item.name, sizeBytes: Number(item.size_bytes) || 0})).filter(item => item.sizeBytes > 0);
+        const totalBytes = Number(data?.total_size_bytes) || 0;
 
-        if (!normalized.length || totalBytes <= 0) {
+        if (!items.length || totalBytes <= 0) {
             donut.style.setProperty('--schema-distribution-gradient', '#e8eaee 0 100%');
-            donut.setAttribute('aria-label', 'Нет данных о распределении данных по схемам');
+            donut.setAttribute('aria-label', `Нет данных о распределении данных по ${subject}`);
             summary.textContent = '—';
-            legend.textContent = 'Нет данных';
+            legend.textContent = translateInterfaceText('Нет данных');
             return;
         }
 
-        const topSchemas = normalized.slice(0, 8);
-        const otherBytes = normalized.slice(8).reduce((sum, schema) => sum + schema.sizeBytes, 0);
-        const chartItems = otherBytes > 0
-            ? [...topSchemas, {name: 'Остальные', sizeBytes: otherBytes, tableSize: `${formatDatabaseSize(otherBytes).value} ${formatDatabaseSize(otherBytes).unit}`}]
-            : topSchemas;
+        const otherBytes = totalBytes - items.reduce((sum, item) => sum + item.sizeBytes, 0);
+        if (otherBytes > 0) items.push({name: translateInterfaceText('Остальные'), sizeBytes: otherBytes});
         let cursor = 0;
-        const gradient = chartItems.map((schema, index) => {
+        const gradient = items.map((item, index) => {
             const start = cursor;
-            const percent = (schema.sizeBytes * 100) / totalBytes;
-            cursor += percent;
+            cursor += (item.sizeBytes * 100) / totalBytes;
             return `${colors[index % colors.length]} ${start.toFixed(2)}% ${cursor.toFixed(2)}%`;
         }).join(', ');
-        const totalFormatted = formatDatabaseSize(totalBytes);
 
         donut.style.setProperty('--schema-distribution-gradient', gradient);
-        donut.setAttribute('aria-label', `Распределение данных по схемам, всего ${totalFormatted.value} ${totalFormatted.unit}`);
-        summary.textContent = `${totalFormatted.value} ${totalFormatted.unit}`;
-        legend.innerHTML = chartItems.map((schema, index) => {
-            const percent = ((schema.sizeBytes * 100) / totalBytes).toFixed(1);
+        donut.setAttribute('aria-label', `Распределение данных по ${subject}, всего ${formatSize(totalBytes)}`);
+        summary.textContent = formatSize(totalBytes);
+        legend.innerHTML = items.map((item, index) => {
+            const percent = ((item.sizeBytes * 100) / totalBytes).toFixed(1);
             return `
-                <div class="schema-distribution-legend-item" title="${escapeHtml(schema.name)}: ${escapeHtml(schema.tableSize)} (${percent}%)">
+                <div class="schema-distribution-legend-item" title="${escapeHtml(item.name)}: ${formatSize(item.sizeBytes)} (${percent}%)">
                     <span class="schema-distribution-legend-dot" style="background:${colors[index % colors.length]};"></span>
-                    <span class="schema-distribution-legend-name">${escapeHtml(schema.name)}</span>
+                    <span class="schema-distribution-legend-name">${escapeHtml(item.name)}</span>
                     <span class="schema-distribution-legend-value">${percent}%</span>
                 </div>
             `;
@@ -3404,68 +3472,52 @@
     }
 
 
-    function updateTableDistributionChart(tables = []) {
-        const donut = document.getElementById('tableDistributionDonut');
-        const summary = document.getElementById('tableDistributionSummary');
-        const legend = document.getElementById('tableDistributionLegend');
-        if (!donut || !summary || !legend) return;
-
-        const colors = ['#4f8cff', '#8b5cf6', '#22c55e', '#f59e0b', '#06b6d4', '#ec4899', '#f97316', '#ef4444', '#8a9bb0'];
-        const normalized = tables
-            .map(table => {
-                const tableName = table.table_name || '—';
-                const schemaName = table.schema_name || '—';
-                return {
-                    name: `${schemaName}.${tableName}`,
-                    sizeBytes: Number(table.size_bytes) || 0,
-                    tableSize: table.table_size || `${formatDatabaseSize(table.size_bytes).value} ${formatDatabaseSize(table.size_bytes).unit}`
-                };
-            })
-            .filter(table => table.sizeBytes > 0);
-        const totalBytes = normalized.reduce((sum, table) => sum + table.sizeBytes, 0);
-
-        if (!normalized.length || totalBytes <= 0) {
-            donut.style.setProperty('--schema-distribution-gradient', '#e8eaee 0 100%');
-            donut.setAttribute('aria-label', 'Нет данных о распределении данных по таблицам');
-            summary.textContent = '—';
-            legend.textContent = 'Нет данных';
-            return;
-        }
-
-        const topTables = normalized.slice(0, 8);
-        const otherBytes = normalized.slice(8).reduce((sum, table) => sum + table.sizeBytes, 0);
-        const chartItems = otherBytes > 0
-            ? [...topTables, {name: 'Остальные', sizeBytes: otherBytes, tableSize: `${formatDatabaseSize(otherBytes).value} ${formatDatabaseSize(otherBytes).unit}`}]
-            : topTables;
-        let cursor = 0;
-        const gradient = chartItems.map((table, index) => {
-            const start = cursor;
-            const percent = (table.sizeBytes * 100) / totalBytes;
-            cursor += percent;
-            return `${colors[index % colors.length]} ${start.toFixed(2)}% ${cursor.toFixed(2)}%`;
-        }).join(', ');
-        const totalFormatted = formatDatabaseSize(totalBytes);
-
-        donut.style.setProperty('--schema-distribution-gradient', gradient);
-        donut.setAttribute('aria-label', `Распределение данных по таблицам, всего ${totalFormatted.value} ${totalFormatted.unit}`);
-        summary.textContent = `${totalFormatted.value} ${totalFormatted.unit}`;
-        legend.innerHTML = chartItems.map((table, index) => {
-            const percent = ((table.sizeBytes * 100) / totalBytes).toFixed(1);
-            return `
-                <div class="schema-distribution-legend-item" title="${escapeHtml(table.name)}: ${escapeHtml(table.tableSize)} (${percent}%)">
-                    <span class="schema-distribution-legend-dot" style="background:${colors[index % colors.length]};"></span>
-                    <span class="schema-distribution-legend-name">${escapeHtml(table.name)}</span>
-                    <span class="schema-distribution-legend-value">${percent}%</span>
-                </div>
-            `;
-        }).join('');
+    // Оценка числа строк: null — статистики нет, показывать 0 было бы неверно.
+    function formatRowEstimate(value, isPartial = false) {
+        if (value == null) return `<span data-i18n title="Нет статистики: выполните ANALYZE">—</span>`;
+        return isPartial
+            ? `<span data-i18n title="Не у всех партиций есть статистика: выполните ANALYZE">≥ ${formatRowCount(value)}</span>`
+            : formatRowCount(value);
     }
+
+    function lockedSizeBadge(isLocked) {
+        return isLocked ? ' <i class="fas fa-lock text-warning" data-i18n title="Таблица заблокирована другой операцией: размер примерный" aria-hidden="true"></i>' : '';
+    }
+
+    // Список партиций одной таблицы открывается поверх общего списка; поиск и фильтр общего списка потом возвращаются.
+    function openTablePartitions(schemaName, tableName) {
+        const {search, favoritesOnly, page} = tableSizesState;
+        Object.assign(tableSizesState, {partitionsOf: {schemaName, tableName, listState: {search, favoritesOnly, page}}, search: '', favoritesOnly: false, page: 1});
+        syncTablePartitionsControls();
+        refreshTableSizesForConnection();
+    }
+
+    function closeTablePartitions({refresh = true} = {}) {
+        if (!tableSizesState.partitionsOf) return;
+        Object.assign(tableSizesState, tableSizesState.partitionsOf.listState, {partitionsOf: null});
+        syncTablePartitionsControls();
+        if (refresh) refreshTableSizesForConnection();
+    }
+
+    function syncTablePartitionsControls() {
+        const {partitionsOf, search, favoritesOnly} = tableSizesState;
+        document.getElementById('tablePartitionsBar').classList.toggle('d-none', !partitionsOf);
+        document.getElementById('tablePartitionsName').textContent = partitionsOf ? `${partitionsOf.schemaName}.${partitionsOf.tableName}` : '';
+        document.getElementById('tableSearchInput').value = search;
+        setFilterSelectValue(document.getElementById('tableFavoritesFilter'), favoritesOnly ? 'favorites' : '');
+    }
+
     function refreshTableSizesForConnection(conn) {
         tableSizesPager.refresh(conn);
     }
 
     function initTableSizesControls() {
         tableSizesPager.bindControls();
+        document.getElementById('tableSizesTableBody')?.addEventListener('click', event => {
+            const button = event.target.closest('[data-partitions-table]');
+            if (button) openTablePartitions(button.dataset.partitionsSchema, button.dataset.partitionsTable);
+        });
+        document.getElementById('tablePartitionsCloseBtn')?.addEventListener('click', () => closeTablePartitions());
     }
 
     function updateViewsSummaryChart(summary = null, views = []) {
@@ -3510,8 +3562,8 @@
         const count = document.getElementById('distributionRowsCount');
         const tableName = document.getElementById('distributionSelectedTableName');
         if (count) count.textContent = 'Нет данных';
-        if (tableName) tableName.textContent = 'Выберите таблицу';
-        if (tbody) tbody.innerHTML = `<tr><td colspan="3" class="text-muted">${escapeHtml(message)}</td></tr>`;
+        if (tableName) tableName.textContent = translateInterfaceText('Выберите таблицу');
+        if (tbody) tbody.innerHTML = `<tr><td colspan="3" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
         updateDistributionMetrics();
         updateSegmentDistributionChart([]);
     }
@@ -3521,10 +3573,10 @@
         const ratio = document.getElementById('distributionSkewRatio');
         const total = document.getElementById('distributionTotalRows');
         const status = document.getElementById('distributionStatus');
-        if (usedSegments) usedSegments.textContent = metrics.used_segments ?? '—';
-        if (ratio) ratio.textContent = metrics.skew_ratio ?? '—';
+        if (usedSegments) usedSegments.textContent = metrics.total_segments != null ? translateInterfaceText(`${metrics.used_segments} из ${metrics.total_segments}`) : '—';
+        if (ratio) ratio.textContent = metrics.skew_ratio ?? (metrics.total_rows ? '∞' : '—');
         if (total) total.textContent = metrics.total_rows != null ? formatRowCount(metrics.total_rows) : '—';
-        if (status) status.textContent = metrics.status || '—';
+        if (status) status.textContent = translateInterfaceText(metrics.status || '—');
     }
 
     function updateSegmentDistributionChart(segments) {
@@ -3559,7 +3611,7 @@
         if (!tbody) return;
         updateDistributionSortIndicators();
         if (!currentDistributionSegments.length) {
-            tbody.innerHTML = '<tr><td colspan="3" class="text-muted">Нет данных о распределении строк</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="3" class="text-muted" data-i18n>Нет данных о распределении строк</td></tr>';
             return;
         }
         const multiplier = distributionSortState.direction === 'asc' ? 1 : -1;
@@ -3584,7 +3636,7 @@
         const tableName = document.getElementById('distributionSelectedTableName');
         currentDistributionSegments = data.segments || [];
         currentDistributionTotalRows = Number(data.metrics?.total_rows) || 0;
-        if (tableName) tableName.textContent = `${data.schema_name}.${data.table_name}`;
+        if (tableName) tableName.textContent = `${data.schema_name}.${data.table_name}${data.is_replicated ? ` · ${translateInterfaceText('реплицирована: полная копия на каждом сегменте')}` : ''}`;
         if (count) count.textContent = `${currentDistributionSegments.length} сегментов`;
         updateDistributionMetrics(data.metrics || {});
         updateSegmentDistributionChart(currentDistributionSegments);
@@ -3632,17 +3684,19 @@
         if (!options) return;
         distributionPickerActiveIndex = -1;
         if (!tables.length) {
-            options.innerHTML = '<div class="distribution-table-options-empty">Таблицы не найдены</div>';
+            options.innerHTML = '<div class="distribution-table-options-empty" data-i18n>Таблицы не найдены</div>';
             return;
         }
-        options.innerHTML = tables.map((table, index) => {
+        // Тысячи партиций сразу браузер рисовал бы секундами, а нужную всё равно ищут по имени.
+        const hidden = tables.length - DISTRIBUTION_PICKER_LIMIT;
+        options.innerHTML = tables.slice(0, DISTRIBUTION_PICKER_LIMIT).map((table, index) => {
             const label = distributionTableOptionLabel(table);
             const isSelected = selectedDistributionTable && distributionTableOptionLabel(selectedDistributionTable) === label;
             return `<button class="distribution-table-option${isSelected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${isSelected}" data-distribution-option-index="${index}" data-table-label="${escapeHtml(label)}">
                 <span class="distribution-table-option-name" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
                 <span class="distribution-table-option-type">${escapeHtml(translateInterfaceText(table.object_type || 'Таблица'))}</span>
             </button>`;
-        }).join('');
+        }).join('') + (hidden > 0 ? `<div class="distribution-table-options-empty" data-i18n>Ещё таблиц: ${hidden}. Уточните поиск</div>` : '');
     }
 
     function selectDistributionTable(table) {
@@ -3693,11 +3747,12 @@
             return;
         }
         select.placeholder = 'Начните вводить схему или название таблицы';
-        const previousLabel = selectedDistributionTable ? distributionTableOptionLabel(selectedDistributionTable) : select.value;
-        selectedDistributionTable = tables.find(table => distributionTableOptionLabel(table) === previousLabel) || tables[0];
-        select.value = distributionTableOptionLabel(selectedDistributionTable);
+        // Подсчёт строк читает таблицу целиком, поэтому сам по себе он не запускается: ни при открытии вкладки, ни при возврате на неё.
+        const previousLabel = selectedDistributionTable ? distributionTableOptionLabel(selectedDistributionTable) : '';
+        selectedDistributionTable = tables.find(table => distributionTableOptionLabel(table) === previousLabel) || null;
+        select.value = selectedDistributionTable ? previousLabel : '';
         renderDistributionPickerOptions(tables);
-        refreshDistributionForSelectedTable();
+        if (!selectedDistributionTable) renderDistributionWarning('Выберите таблицу для расчёта распределения');
     }
 
     function refreshDistributionTablesForConnection(conn = connections.find(c => String(c.id) === String(activeConnectionId))) {
@@ -3715,6 +3770,12 @@
             closeDistributionTablePicker();
             renderDistributionWarning('Выберите сохранённое подключение для загрузки списка таблиц');
             return;
+        }
+        if (distributionConnectionId !== String(conn.id)) {
+            distributionConnectionId = String(conn.id);
+            distributionRequestId += 1;
+            selectedDistributionTable = null;
+            renderDistributionWarning('Выберите таблицу для расчёта распределения');
         }
         if (select) {
             select.value = '';
@@ -3816,62 +3877,6 @@
         toastTablesPager.bindControls();
     }
 
-    function updateTempTableDistributionChart(tables = []) {
-        const donut = document.getElementById('tempTableDistributionDonut');
-        const summary = document.getElementById('tempTableDistributionSummary');
-        const legend = document.getElementById('tempTableDistributionLegend');
-        if (!donut || !summary || !legend) return;
-
-        const colors = ['#4f8cff', '#8b5cf6', '#22c55e', '#f59e0b', '#06b6d4', '#ec4899', '#f97316', '#ef4444', '#8a9bb0'];
-        const normalized = tables
-            .map(table => {
-                const tableName = table.table_name || '—';
-                const schemaName = table.schema_name || '—';
-                return {
-                    name: `${schemaName}.${tableName}`,
-                    sizeBytes: Number(table.size_bytes) || 0,
-                    tableSize: table.table_size || `${formatDatabaseSize(table.size_bytes).value} ${formatDatabaseSize(table.size_bytes).unit}`
-                };
-            })
-            .filter(table => table.sizeBytes > 0);
-        const totalBytes = normalized.reduce((sum, table) => sum + table.sizeBytes, 0);
-
-        if (!normalized.length || totalBytes <= 0) {
-            donut.style.setProperty('--schema-distribution-gradient', '#e8eaee 0 100%');
-            donut.setAttribute('aria-label', 'Нет данных о распределении данных по временным таблицам');
-            summary.textContent = '—';
-            legend.textContent = 'Нет данных';
-            return;
-        }
-
-        const topTables = normalized.slice(0, 8);
-        const otherBytes = normalized.slice(8).reduce((sum, table) => sum + table.sizeBytes, 0);
-        const chartItems = otherBytes > 0
-            ? [...topTables, {name: 'Остальные', sizeBytes: otherBytes, tableSize: `${formatDatabaseSize(otherBytes).value} ${formatDatabaseSize(otherBytes).unit}`}]
-            : topTables;
-        let cursor = 0;
-        const gradient = chartItems.map((table, index) => {
-            const start = cursor;
-            const percent = (table.sizeBytes * 100) / totalBytes;
-            cursor += percent;
-            return `${colors[index % colors.length]} ${start.toFixed(2)}% ${cursor.toFixed(2)}%`;
-        }).join(', ');
-        const totalFormatted = formatDatabaseSize(totalBytes);
-
-        donut.style.setProperty('--schema-distribution-gradient', gradient);
-        donut.setAttribute('aria-label', `Распределение данных по временным таблицам, всего ${totalFormatted.value} ${totalFormatted.unit}`);
-        summary.textContent = `${totalFormatted.value} ${totalFormatted.unit}`;
-        legend.innerHTML = chartItems.map((table, index) => {
-            const percent = ((table.sizeBytes * 100) / totalBytes).toFixed(1);
-            return `
-                <div class="schema-distribution-legend-item" title="${escapeHtml(table.name)}: ${escapeHtml(table.tableSize)} (${percent}%)">
-                    <span class="schema-distribution-legend-dot" style="background:${colors[index % colors.length]};"></span>
-                    <span class="schema-distribution-legend-name">${escapeHtml(table.name)}</span>
-                    <span class="schema-distribution-legend-value">${percent}%</span>
-                </div>
-            `;
-        }).join('');
-    }
     function refreshTempTablesForConnection(conn) {
         tempTablesPager.refresh(conn);
     }
@@ -3978,7 +3983,7 @@
     function renderAuditWarning(message) {
         const tbody = document.getElementById('auditEventsTableBody');
         const count = document.getElementById('auditEventsCount');
-        if (tbody) tbody.innerHTML = `<tr><td colspan="4" class="text-muted">${escapeHtml(message)}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="4" class="text-muted" data-i18n>${escapeHtml(message)}</td></tr>`;
         if (count) count.textContent = 'Нет данных';
         auditState.totalCount = 0;
         updateAuditPaginationButtons();
@@ -4005,7 +4010,7 @@
         const select = document.getElementById('auditUserFilter');
         if (!select || auditUsersLoaded) return;
         const currentValue = select.value;
-        select.innerHTML = '<option value="">Все пользователи</option>';
+        select.replaceChildren(new Option(translateInterfaceText('Все пользователи'), ''));
         (users || []).forEach(username => {
             const option = document.createElement('option');
             option.value = username;
@@ -4047,6 +4052,7 @@
             sidebar_settings: 'audit-action-badge--sidebar-settings',
             favorite_add: 'audit-action-badge--favorite-add',
             favorite_remove: 'audit-action-badge--favorite-remove',
+            query_cancel: 'audit-action-badge--query-terminate',
             query_terminate: 'audit-action-badge--query-terminate',
             session_terminate: 'audit-action-badge--session-terminate',
             lock_terminate: 'audit-action-badge--session-terminate',
@@ -4057,6 +4063,22 @@
             explain_analyze: 'audit-action-badge--explain-analyze'
         };
         return classes[actionType] || 'audit-action-badge--default';
+    }
+
+    // Описание события — пары «Название: значение» через «; ». Переводятся названия и служебные значения,
+    // а логины, имена объектов и SQL остаются такими, какие они в базе.
+    const auditInterfaceValues = new Set(['Действие', 'Результат', 'Ошибка', 'Тип объекта', 'Отображаемые вкладки', 'Предыдущие вкладки', 'Настройки сайдбара пользователя изменены']);
+
+    function translateAuditInfo(info) {
+        const text = String(info ?? '');
+        if (window.DBStatI18n?.language !== 'en') return text;
+        return text.split('; ').map(part => {
+            const [, label, value] = part.match(/^([^:]+): ([\s\S]*)$/) || [];
+            if (label === undefined) return part.replace(/^role=.+$|^попытка №\d+$/, translateInterfaceText);
+            const isInterfaceValue = auditInterfaceValues.has(label);
+            const values = isInterfaceValue ? value.split(', ').map(translateInterfaceText).join(', ') : value;
+            return `${translateInterfaceText(`${label}:`)} ${values}`;
+        }).join('; ');
     }
 
     function renderAuditEvents(data) {
@@ -4077,15 +4099,15 @@
         updateAuditSortIndicators();
         if (!tbody) return;
         if (!events.length) {
-            tbody.innerHTML = '<tr><td colspan="4" class="text-muted">События аудита не найдены</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="4" class="text-muted" data-i18n>События аудита не найдены</td></tr>';
             return;
         }
         tbody.innerHTML = events.map(event => `
             <tr>
                 <td class="audit-created">${escapeHtml(event.created)}</td>
                 <td><strong>${escapeHtml(event.username)}</strong></td>
-                <td><span class="audit-action-badge ${getAuditActionBadgeClass(event.action_type)}">${escapeHtml(event.action_label || event.action_type)}</span></td>
-                <td class="audit-info-cell">${escapeHtml(event.info)}</td>
+                <td><span class="audit-action-badge ${getAuditActionBadgeClass(event.action_type)}" data-i18n>${escapeHtml(event.action_label || event.action_type)}</span></td>
+                <td class="audit-info-cell">${escapeHtml(translateAuditInfo(event.info))}</td>
             </tr>
         `).join('');
     }
@@ -4103,7 +4125,7 @@
         if (createdTo) params.set('created_to', createdTo);
         const url = `${auditEventsApiUrl}?${params.toString()}`;
         renderAuditWarning('Загрузка аудита...');
-        fetch(url)
+        apiFetch(url)
             .then(async response => {
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok || data.ok === false) {
@@ -4187,10 +4209,25 @@
         updateAuditSortIndicators();
     }
 
+    // Через эту функцию идут все запросы страницы. Сессия закончилась (401) или пропала CSRF-cookie
+    // (403 без JSON) — открывается вход: никакой другой ответ пользователю уже не поможет.
+    function apiFetch(url, options) {
+        return fetch(url, options).catch(error => {
+            // Браузер сообщает об отсутствии связи своим текстом вроде «Failed to fetch».
+            throw error.name === 'AbortError' ? error : new Error('Нет связи с сервером DB STAT. Проверьте сеть и повторите');
+        }).then(response => {
+            const isCsrfFailure = response.status === 403 && !(response.headers.get('Content-Type') || '').includes('json');
+            if (response.status !== 401 && !isCsrfFailure) return response;
+            window.location.replace('/login/?expired=1');
+            // Страница уже закрывается: ответ не нужен, а сообщение об ошибке только мелькнуло бы.
+            return new Promise(() => {});
+        });
+    }
+
     function connectionRequest(url, payload) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), CONNECTION_REQUEST_TIMEOUT_MS);
-        return fetch(url, {
+        return apiFetch(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -4223,7 +4260,7 @@
             }
             button.disabled = true;
             try {
-                const response = await fetch(databasePdfReportApiUrl, {
+                const response = await apiFetch(databasePdfReportApiUrl, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken')},
                     body: JSON.stringify({id: conn.id})
@@ -4247,7 +4284,7 @@
     function pollReportJob(jobId) {
         window.setTimeout(async () => {
             try {
-                const response = await fetch(`${databasePdfReportApiUrl}?job_id=${encodeURIComponent(jobId)}`);
+                const response = await apiFetch(`${databasePdfReportApiUrl}?job_id=${encodeURIComponent(jobId)}`);
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok || data.ok === false) throw new Error(data.message || 'Не удалось проверить состояние PDF-отчёта');
                 document.dispatchEvent(new CustomEvent('dbstat:reports-changed'));
@@ -4286,7 +4323,7 @@
     }
 
     function loadConnections() {
-        fetch(connectionApiUrl)
+        apiFetch(connectionApiUrl)
             .then(response => response.json())
             .then(data => {
                 connections = data.connections || [];
@@ -4314,8 +4351,10 @@
         return status === 'u' ? '<span class="status-badge up">up</span>' : '<span class="status-badge down">down</span>';
     }
 
-    function modeBadge(mode) {
-        return mode === 's' ? '<span class="status-badge sync">sync</span>' : '<span class="status-badge unsync">not sync</span>';
+    // null — синхронизация неприменима: координатор или сегмент без зеркала.
+    function modeBadge(isSynced) {
+        if (isSynced === null) return '—';
+        return isSynced ? '<span class="status-badge sync">sync</span>' : '<span class="status-badge unsync">not sync</span>';
     }
 
     function segmentSortValue(segment, column) {
@@ -4325,7 +4364,7 @@
         }
         if (column === 'role') return roleLabel(segment.role || '');
         if (column === 'status') return segment.status === 'u' ? 'up' : 'down';
-        if (column === 'mode') return segment.mode === 's' ? 'sync' : 'not sync';
+        if (column === 'mode') return segment.is_synced === null ? '' : segment.is_synced ? 'sync' : 'not sync';
         if (column === 'host') return segment.hostname || segment.address || '';
         return '';
     }
@@ -4388,7 +4427,7 @@
         if (!tbody) return;
         updateSegmentsSortIndicators();
         if (currentSegmentsWarningHtml && !segments.length) {
-            tbody.innerHTML = `<tr><td colspan="5">${currentSegmentsWarningHtml}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="5" data-i18n>${currentSegmentsWarningHtml}</td></tr>`;
             return;
         }
         currentSegmentsWarningHtml = '';
@@ -4397,7 +4436,7 @@
                 <td><strong>${escapeHtml(segment.segment)}</strong></td>
                 <td>${escapeHtml(roleLabel(segment.role))}</td>
                 <td>${statusBadge(segment.status)}</td>
-                <td>${modeBadge(segment.mode)}</td>
+                <td>${modeBadge(segment.is_synced)}</td>
                 <td>${escapeHtml(segment.hostname || segment.address || '-')}</td>
             </tr>
         `).join('');
@@ -4438,7 +4477,7 @@
         const warning = formatSegmentError(message);
         const badge = document.getElementById('segmentHealthBadge');
         if (badge) {
-            badge.className = 'badge badge-soft-warning';
+            badge.className = 'badge badge-soft-warning segment-health-badge';
             badge.textContent = 'Недоступно';
         }
 
@@ -4460,7 +4499,7 @@
 
         const tbody = document.getElementById('segmentsTableBody');
         if (tbody) {
-            tbody.innerHTML = `<tr><td colspan="5">${warningHtml}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="5" data-i18n>${warningHtml}</td></tr>`;
         }
 
         if (charts.segments) {
@@ -4475,8 +4514,8 @@
     function renderSegmentsInfo(data) {
         const badge = document.getElementById('segmentHealthBadge');
         if (badge) {
-            const hasProblem = data.health && !data.health.includes('Все сегменты');
-            badge.className = `badge ${hasProblem ? 'badge-soft-danger' : 'badge-soft-success'}`;
+            const levelClass = {ok: 'badge-soft-success', danger: 'badge-soft-danger'}[data.health_level] || 'badge-soft-warning';
+            badge.className = `badge ${levelClass} segment-health-badge`;
             badge.textContent = data.health || 'Нет данных';
         }
         setSegmentsChartEmpty(false);
@@ -4495,7 +4534,7 @@
 
         const badge = document.getElementById('segmentHealthBadge');
         if (badge) {
-            badge.className = 'badge badge-soft-info';
+            badge.className = 'badge badge-soft-info segment-health-badge';
             badge.textContent = 'Обновление...';
         }
 
@@ -4527,7 +4566,7 @@
         if (host) host.textContent = hostValue;
         if (port) port.textContent = portValue;
         if (owner) owner.textContent = ownerValue;
-        if (label) label.textContent = conn?.name || select?.selectedOptions?.[0]?.textContent || 'Нет доступных подключений';
+        if (label) label.textContent = conn?.name || select?.selectedOptions?.[0]?.textContent || translateInterfaceText('Нет доступных подключений');
         if (icon) {
             const iconSrc = getConnectionDbTypeIconSrc(conn?.db_type, icon);
             if (conn && iconSrc) icon.src = iconSrc;
@@ -4610,7 +4649,7 @@
         if (!connections.length) {
             const option = document.createElement('option');
             option.value = '';
-            option.textContent = 'Нет доступных подключений';
+            option.textContent = translateInterfaceText('Нет доступных подключений');
             select.appendChild(option);
             const menuOption = document.createElement('button');
             menuOption.className = 'connection-select__option';
@@ -4762,7 +4801,10 @@
         const nextPageId = isKnownPage(pageId) ? pageId : getDefaultPageForConnection();
 
         document.querySelectorAll('.nav-item[data-page]').forEach(item => {
-            item.classList.toggle('active', item.dataset.page === nextPageId);
+            const isCurrent = item.dataset.page === nextPageId;
+            item.classList.toggle('active', isCurrent);
+            if (isCurrent) item.setAttribute('aria-current', 'page');
+            else item.removeAttribute('aria-current');
         });
         document.querySelectorAll('.page').forEach(page => page.classList.remove('active'));
         document.getElementById('page-' + nextPageId).classList.add('active');
@@ -4787,6 +4829,22 @@
         }
     }
 
+    // Всё, что показано для прежнего подключения, здесь сбрасывается: иначе кнопки в старых строках
+    // действовали бы уже на другом сервере, а звёзды избранного меняли бы чужой список.
+    function openActiveConnection() {
+        closeTablePartitions({refresh: false});
+        favoriteItems = [];
+        favoriteKeys = new Set();
+        updateFavoriteButtons();
+        loadFavorites().catch(error => console.warn('Не удалось загрузить избранное:', error));
+        livePages.forEach(({renderWarning}, pageId) => {
+            renderWarning('Загрузка данных...');
+            renderHiddenSessionsNotice(pageId, 0);
+        });
+        renderMaintenanceStatsWarning('Загрузка статистики обслуживания...');
+        activatePage(getDefaultPageForConnection());
+    }
+
     function onConnectionChange(connId) {
         activeConnectionId = connId;
         persistActiveConnectionId(activeConnectionId);
@@ -4795,12 +4853,8 @@
         updateConnectionActionButtons(conn);
         if (conn) {
             updateSidebarForConnection(conn);
-            activatePage(getDefaultPageForConnection(conn));
-            if (isGreenplumCompatibleConnection(conn)) {
-                refreshSegmentsForConnection(conn);
-            }
+            openActiveConnection();
             showToast(`🔌 Подключено к ${conn.name}`);
-            refreshAll();
         }
     }
 
@@ -4876,7 +4930,7 @@
             activeConnectionId = connections[0]?.id || null;
             persistActiveConnectionId(activeConnectionId);
             populateConnectionSelect();
-            refreshSegmentsForConnection();
+            openActiveConnection();
             modalInstance.hide();
             showToast(message);
         };
@@ -4919,13 +4973,9 @@
                 populateConnectionSelect();
                 updateConnectionTooltip(savedConnection);
                 updateSidebarForConnection(savedConnection);
-                activatePage(getDefaultPageForConnection(savedConnection));
-                if (isGreenplumCompatibleConnection(savedConnection)) {
-                    refreshSegmentsForConnection(savedConnection);
-                }
+                openActiveConnection();
                 modalInstance.hide();
                 showToast(`✅ Подключение "${savedConnection.name}" проверено и сохранено`);
-                refreshAll();
             })
             .catch(error => showToast(`❌ ${error.message}`));
     }
@@ -5007,58 +5057,21 @@
     // ============================
     // REFRESH
     // ============================
-    function refreshAll() {
-        if (document.getElementById('page-segments')?.classList.contains('active')) {
-            refreshSegmentsForConnection();
-        }
-        if (document.getElementById('page-database-overview')?.classList.contains('active')) {
-            refreshDatabaseOverviewForConnection();
-        }
-        if (document.getElementById('page-databases')?.classList.contains('active')) {
-            refreshSchemaSizesForConnection();
-        }
-        if (document.getElementById('page-tables')?.classList.contains('active')) {
-            refreshTableSizesForConnection();
-        }
-        if (document.getElementById('page-views')?.classList.contains('active')) {
-            refreshViewsForConnection();
-        }
-        if (document.getElementById('page-functions')?.classList.contains('active')) {
-            refreshFunctionsForConnection();
-        }
-        if (document.getElementById('page-toast-tables')?.classList.contains('active')) {
-            refreshToastTablesForConnection();
-        }
-        if (document.getElementById('page-temp-tables')?.classList.contains('active')) {
-            refreshTempTablesForConnection();
-        }
-        if (document.getElementById('page-distribution')?.classList.contains('active')) {
-            refreshDistributionTablesForConnection();
-        }
-        if (document.getElementById('page-queries')?.classList.contains('active')) {
-            refreshActiveQueriesForConnection();
-        }
-        if (document.getElementById('page-locks')?.classList.contains('active')) {
-            refreshBlockingLocksForConnection();
-        }
-        if (document.getElementById('page-transactions')?.classList.contains('active')) {
-            refreshIdleTransactionsForConnection();
-        }
-        if (document.getElementById('page-memory')?.classList.contains('active')) {
-            refreshMemoryOverviewForConnection();
-        }
-        if (document.getElementById('page-users')?.classList.contains('active')) {
-            refreshUsersForConnection();
-        }
-        if (document.getElementById('page-groups')?.classList.contains('active')) {
-            refreshGroupsForConnection();
-        }
-        if (document.getElementById('page-maintenance')?.classList.contains('active')) {
-            refreshMaintenanceStatsForConnection();
-        }
-        Object.values(charts).forEach(chart => {
-            if (chart && chart.update) chart.update();
-        });
+    // Вкладки, данные которых устаревают за секунды: только они обновляются при возврате на вкладку браузера.
+    // Запросы остальных тяжёлые, а на «Распределении» это был бы повторный подсчёт всех строк таблицы.
+    const livePages = new Map([
+        ['queries', {refresh: refreshActiveQueriesForConnection, renderWarning: renderActiveQueriesWarning}],
+        ['sessions', {refresh: refreshActiveSessionsForConnection, renderWarning: renderActiveSessionsWarning}],
+        ['locks', {refresh: refreshBlockingLocksForConnection, renderWarning: renderBlockingLocksWarning}],
+        ['transactions', {refresh: refreshIdleTransactionsForConnection, renderWarning: renderIdleTransactionsWarning}]
+    ]);
+
+    // Роль без прав на чужую статистику получает пустой список: без подсказки это выглядит как простой сервера.
+    function renderHiddenSessionsNotice(pageId, count) {
+        const notice = document.querySelector(`#page-${pageId} .hidden-sessions-notice`);
+        if (!notice) return;
+        notice.classList.toggle('d-none', !count);
+        notice.textContent = count ? translateInterfaceText(`Роль подключения не видит запросы чужих сессий (${count}). Выдайте ей pg_monitor; на PostgreSQL до 10 и Greenplum 6 нужны права суперпользователя`) : '';
     }
 
     // ============================
@@ -5155,7 +5168,7 @@
             // their setInterval callbacks and loadBackgroundJobs) to avoid hammering
             // the app/target DB from a backgrounded tab — catch up immediately
             // instead of waiting for the next tick so data isn't stale on return.
-            refreshAll();
+            livePages.get(getCurrentActivePageId())?.refresh(undefined, {silent: true});
             loadBackgroundJobs();
         }
     });

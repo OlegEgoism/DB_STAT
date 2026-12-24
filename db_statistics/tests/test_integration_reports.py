@@ -19,5 +19,7 @@ class PdfReportIntegrationTests(PostgresTestCase):
 
         job = ReportJob.objects.get(pk=job_id)
         self.assertEqual(job.status, "completed", job.message)
+        # Неполный отчёт тоже имеет статус completed, но сообщение называет несобранные разделы.
+        self.assertEqual(job.message, "PDF-отчёт готов к скачиванию")
         self.assertTrue(bytes(job.content).startswith(b"%PDF"))
         self.assertGreater(len(bytes(job.content)), 2000)

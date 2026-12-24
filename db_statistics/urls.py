@@ -27,6 +27,7 @@ urlpatterns = [
     path("toast-tables/sizes/", data.database_toast_table_sizes, name="database_toast_table_sizes"),
     path("reports/database.pdf", reports.database_pdf_report, name="database_pdf_report"),
     path("queries/active/", performance.active_queries, name="active_queries"),
+    path("queries/cancel/", performance.cancel_active_query, name="cancel_active_query"),
     path("queries/terminate/", performance.terminate_active_query, name="terminate_active_query"),
     path("sessions/active/", performance.active_sessions, name="active_sessions"),
     path("sessions/terminate/", performance.terminate_active_session, name="terminate_active_session"),

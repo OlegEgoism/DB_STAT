@@ -41,6 +41,8 @@
         'Описание разделов': 'Section overview', 'Размеры и структура': 'Sizes and structure', 'Состояние и конфигурация': 'Status and configuration',
         'Список схем': 'Schema list', 'Список таблиц': 'Table list', 'Список представлений': 'View list', 'Список функций': 'Function list', 'Перекос данных': 'Data skew',
         'Активные временные таблицы': 'Active temporary tables', 'Долгие запросы': 'Long-running queries',
+        'Нет связи с сервером DB STAT. Проверьте сеть и повторите': 'Cannot reach the DB STAT server. Check the network and try again',
+        'Такое подключение уже есть: измените название, адрес, базу данных или пользователя': 'This connection already exists: change the name, address, database or user',
         'База данных не ответила за 20 секунд. Возможно, объект заблокирован или сервер перегружен': 'The database did not respond within 20 seconds. The object may be locked or the server overloaded',
         'Объект заблокирован другой транзакцией: посмотрите вкладку «Блокировки»': 'The object is locked by another transaction: check the Locks tab',
         'Запрос не уложился в допустимое время: попробуйте позже или сузьте фильтр': 'The query exceeded the allowed time: try again later or narrow the filter',
@@ -63,7 +65,11 @@
         'Завершение активного запроса': 'Active query termination', 'Завершение активной сессии': 'Active session termination',
         'Завершение процесса блокировки': 'Lock process termination', 'Завершение простаивающей транзакции': 'Idle transaction termination',
         'Удаление временной таблицы': 'Temporary table deletion', 'Формирование PDF-отчёта': 'PDF report generation',
-        'Завершить заблокированный': 'Terminate blocked', 'Завершить блокирующий': 'Terminate blocker',
+        'Завершить заблокированный': 'Terminate blocked', 'Подтверждение VACUUM FULL': 'Confirm VACUUM FULL', 'Запустить VACUUM FULL': 'Run VACUUM FULL',
+        'До конца операции таблица полностью заблокирована: её нельзя ни читать, ни изменять. На время работы нужно свободное место под полную копию таблицы.': 'The table is fully locked until the operation ends: it cannot be read or modified. Free space for a full copy of the table is required meanwhile.',
+        'Подготовленная транзакция (PREPARE TRANSACTION)': 'Prepared transaction (PREPARE TRANSACTION)',
+        'реплицирована: полная копия на каждом сегменте': 'replicated: a full copy on every segment', 'мало строк': 'too few rows', 'Адрес сервера изменён: введите пароль заново': 'The server address has changed: enter the password again', 'нет строк': 'no rows',
+        'Все сегменты подняты, зеркал нет': 'All segments are up, no mirrors', 'Сегменты подняты, но резервный координатор не работает': 'Segments are up, but the standby coordinator is down', 'Завершить блокирующий': 'Terminate blocker',
         'Не удалось завершить процесс': 'Failed to terminate process',
         'Разделов': 'Sections', 'отчёт сформирован': 'report generated', 'успешно удалена': 'successfully deleted',
         'С': 'From', 'По': 'To', 'Дата и время с': 'Date and time from', 'Дата и время по': 'Date and time to',
@@ -243,7 +249,7 @@
         'Операция завершилась с ошибкой': 'The operation failed', 'не существует': 'does not exist',
         'Выберите таблицу для расчёта распределения': 'Select a table to calculate distribution',
         'Не удалось получить представления': 'Failed to load views', 'Не удалось получить функции': 'Failed to load functions', 'Не удалось получить размеры схем': 'Failed to load schema sizes',
-        'Не удалось получить размеры таблиц': 'Failed to load table sizes', 'Не удалось получить распределение': 'Failed to load distribution data',
+        'Не удалось получить размеры таблиц': 'Failed to load table sizes', 'Не удалось получить список таблиц': 'Failed to load the table list', 'Не удалось получить распределение': 'Failed to load distribution data',
         'Не удалось получить список групп': 'Failed to load groups', 'Не удалось получить список пользователей': 'Failed to load users',
         'Не удалось получить статистику обслуживания': 'Failed to load maintenance statistics',
         'Не удалось получить транзакции': 'Failed to load transactions', 'Не удалось сохранить настройки сайдбара': 'Failed to save sidebar settings',
@@ -279,7 +285,19 @@
         'Состояние и конфигурация сегментов Greenplum.': 'Greenplum segment health and configuration.',
         'Состояние и конфигурация сегментов Greenplum/Greengage.': 'Greenplum/Greengage segment health and configuration.',
         'Список схем, владельцы, количество таблиц и распределение размера.': 'Schemas, owners, table counts, and size distribution.',
-        'Статистика VACUUM/ANALYZE, живые и мёртвые строки.': 'VACUUM/ANALYZE statistics and live/dead rows.'
+        'Статистика VACUUM/ANALYZE, живые и мёртвые строки.': 'VACUUM/ANALYZE statistics and live/dead rows.',
+        'Показать партиции': 'Show partitions', 'Партиции таблицы': 'Partitions of', 'Ко всем таблицам': 'Back to all tables',
+        'Нет статистики: выполните ANALYZE': 'No statistics: run ANALYZE',
+        'Не у всех партиций есть статистика: выполните ANALYZE': 'Some partitions have no statistics: run ANALYZE',
+        'Таблица заблокирована другой операцией: размер примерный': 'The table is locked by another operation: the size is approximate',
+        'Отменить запрос': 'Cancel query', 'Завершить сессию': 'Terminate session', 'Подтверждение отмены запроса': 'Confirm query cancellation',
+        'Прервётся только этот запрос, сессия пользователя останется открытой.': 'Only this query will be interrupted; the user session stays open.',
+        'Сессия пользователя будет закрыта целиком, незавершённая транзакция откатится.': 'The entire user session will be closed and its open transaction rolled back.',
+        'Не удалось отменить запрос': 'Failed to cancel the query', 'Отмена активного запроса': 'Active query cancellation',
+        'Служебный процесс сервера': 'Server background process', 'Партиция': 'Partition',
+        'Требуется вход в приложение': 'Sign in to the application',
+        'Загрузка данных...': 'Loading data...', 'Вход в Django admin:': 'Signed in to Django admin:',
+        'Неудачная попытка входа в Django admin:': 'Failed sign-in to Django admin:'
     });
 
     const inlineTranslations = Object.entries(translations)
@@ -311,8 +329,10 @@
         [/^(\d+) блокировок \(блок\.: (.+)\)$/, 'Locks (blocking: $2): $1'], [/^(\d+) блокировок$/, 'Locks: $1'],
         [/^(\d+) из (\d+) таблиц$/, '$1 of $2 tables'], [/^(\d+) из (\d+) схем$/, '$1 of $2 schemas'],
         [/^(\d+) из (\d+) TOAST-таблиц$/, '$1 of $2 TOAST tables'],
-        [/^(.*)\. Объект заблокирован другой транзакцией: посмотрите вкладку «Блокировки»$/, '$1. The object is locked by another transaction: check the Locks tab'],
-        [/^(.*)\. Запрос не уложился в допустимое время: попробуйте позже или сузьте фильтр$/, '$1. The query exceeded the allowed time: try again later or narrow the filter'],
+        [/^(.*)\. Ключ шифрования изменился: введите пароль подключения заново$/, (_match, action) => `${translateText(action)}. The encryption key has changed: enter the connection password again`],
+        [/^(.*)\. Сервер БД не отвечает: проверьте его доступность и повторите через несколько секунд$/, (_match, action) => `${translateText(action)}. The database server is not responding: check that it is available and retry in a few seconds`],
+        [/^(.*)\. Объект заблокирован другой транзакцией: посмотрите вкладку «Блокировки»$/, (_match, action) => `${translateText(action)}. The object is locked by another transaction: check the Locks tab`],
+        [/^(.*)\. Запрос не уложился в допустимое время: попробуйте позже или сузьте фильтр$/, (_match, action) => `${translateText(action)}. The query exceeded the allowed time: try again later or narrow the filter`],
         [/^(\d+) из (\d+) представлений$/, '$1 of $2 views'], [/^(\d+) из (\d+) функций$/, '$1 of $2 functions'], [/^(\d+) из (\d+) временных таблиц$/, '$1 of $2 temporary tables'],
         [/^(\d+) из (\d+) пользователей$/, '$1 of $2 users'],
         [/^От (\d+) до (\d+) часов\.$/, 'From $1 to $2 hours.'],
@@ -327,16 +347,28 @@
         [/^Удалить временную таблицу "(.+)"\?$/, 'Delete temporary table "$1"?'],
         [/^Удалить временную таблицу (.+)$/, 'Delete temporary table $1'],
         [/^Временная таблица (.+) удалена$/, 'Temporary table $1 was deleted'],
-        [/^Завершить активный запрос с PID (\d+)\?$/, 'Terminate active query with PID $1?'],
+        [/^Завершить сессию с PID (\d+)\?$/, 'Terminate the session with PID $1?'],
+        [/^Отменить запрос с PID (\d+)\?$/, 'Cancel the query with PID $1?'], [/^Отменить запрос PID (\d+)$/, 'Cancel query PID $1'],
+        [/^Отмена запроса с PID (\d+) отправлена$/, 'Cancellation request sent for the query with PID $1'],
+        [/^Не удалось отменить запрос с PID (\d+)$/, 'Failed to cancel the query with PID $1'],
+        [/^Роль подключения не видит запросы чужих сессий \((\d+)\)\. Выдайте ей pg_monitor; на PostgreSQL до 10 и Greenplum 6 нужны права суперпользователя$/, 'The connection role cannot see queries of other sessions ($1). Grant it pg_monitor; PostgreSQL before 10 and Greenplum 6 require a superuser'],
+        [/^Нет прав на обслуживание таблицы (.+) или её партиций: нужен их владелец или владелец базы$/, 'No rights to maintain table $1 or its partitions: their owner or the database owner is required'],
+        [/^Партиций: (.+)$/, 'Partitions: $1'], [/^(\d+) из (\d+) партиций$/, '$1 of $2 partitions'],
+        [/^Ещё таблиц: (\d+)\. Уточните поиск$/, '$1 more tables. Refine your search'],
+        [/^Подключение к (.+) успешно$/, 'Connection to $1 succeeded'], [/^Подключение (.+) удалено$/, 'Connection $1 was deleted'],
+        [/^Не удалось подключиться к (.+)\. Подробности см\. в журнале сервера приложения$/, 'Failed to connect to $1. See the application server log for details'],
+        [/^Не удалось выполнить (.+) для (.+)\. Подробности см\. в журнале сервера приложения$/, 'Failed to run $1 for $2. See the application server log for details'],
+        [/^(.*)\. Подробности см\. в журнале сервера приложения$/, (_match, action) => `${translateText(action)}. See the application server log for details`],
+        [/^(.*)\. Превышен лимит соединений с целевой БД: попробуйте позже$/, (_match, action) => `${translateText(action)}. The connection limit for the target database is exceeded: try again later`],
+        [/^Не удалось выполнить (.+) для (.+)$/, 'Failed to run $1 for $2'],
+        [/^Не удалось завершить процесс с PID (\d+)$/, 'Failed to terminate the process with PID $1'],
         [/^Завершить сессию пользователя с PID (\d+)\?$/, 'Terminate user session with PID $1?'],
         [/^Завершить процесс блокировки с PID (\d+)\?$/, 'Terminate lock process with PID $1?'],
         [/^Завершить простаивающую транзакцию с PID (\d+)\?$/, 'Terminate idle transaction with PID $1?'],
         [/^Завершить заблокированный процесс PID (\d+)$/, 'Terminate blocked process PID $1'],
         [/^Завершить блокирующий процесс PID (\d+)$/, 'Terminate blocking process PID $1'],
         [/^Завершить транзакцию PID (\d+)$/, 'Terminate transaction PID $1'],
-        [/^Завершить запрос PID (\d+)$/, 'Terminate query PID $1'],
         [/^Завершить сессию PID (\d+)$/, 'Terminate session PID $1'],
-        [/^Запрос с PID (\d+) завершён$/, 'Query with PID $1 was terminated'],
         [/^Сессия с PID (\d+) завершена$/, 'Session with PID $1 was terminated'],
         [/^Активный запрос с PID (\d+) не найден$/, 'Active query with PID $1 was not found'],
         [/^Сессия с PID (\d+) не найдена$/, 'Session with PID $1 was not found'],
@@ -349,6 +381,10 @@
         [/^Не удалось завершить процесс блокировки с PID (\d+)$/, 'Failed to terminate lock process with PID $1'],
         [/^Не удалось завершить транзакцию с PID (\d+)$/, 'Failed to terminate transaction with PID $1'],
         [/^Все сегменты подняты и синхронизированы$/, 'All segments are up and synchronized'],
+        [/^Запустить VACUUM FULL для (.+)\?$/, 'Run VACUUM FULL for $1?'],
+        [/^Процесс без сессии на координаторе: сегмент (-?\d+), PID (\d+)$/, 'Process without a coordinator session: segment $1, PID $2'],
+        [/^Есть проблемы: (\d+) сегментов не синхронизированы$/, 'Problems detected: $1 segments are not synchronized'],
+        [/^Сегментов не в своей роли: (\d+)\. Нужна балансировка: gprecoverseg -r$/, 'Segments not in their preferred role: $1. Rebalance with gprecoverseg -r'],
         [/^Есть проблемы: (\d+) сегментов не подняты$/, 'Problems detected: $1 segments are down'],
         [/^Подключено к (.+)$/, 'Connected to $1'], [/^Проверка подключения "(.+)"\.\.\.$/, 'Testing connection "$1"...'],
         [/^Проверка (.+)\.\.\.$/, 'Testing $1...'], [/^Подключение "(.+)" проверено и сохранено$/, 'Connection "$1" tested and saved'],
@@ -401,6 +437,9 @@
         ['Ошибка', 'Error'], ['Успешно', 'Successful']
     ];
 
+    // Фраза целиком: без этого «Пользователь сессии:» переводилось бы по частям.
+    const phraseByText = new Map(phraseTranslations);
+
     function translateText(value) {
         if (language !== 'en') return value;
         const leading = value.match(/^\s*/)[0];
@@ -411,7 +450,8 @@
         if (decoration && /[А-Яа-яЁё]/.test(decoration[2])) {
             return leading + decoration[1] + translateText(decoration[2]).trimStart() + trailing;
         }
-        if (translations[clean]) return leading + translations[clean] + trailing;
+        const exact = translations[clean] || phraseByText.get(clean);
+        if (exact) return leading + exact + trailing;
         for (const [pattern, replacement] of patterns) {
             if (pattern.test(clean)) return leading + clean.replace(pattern, replacement) + trailing;
         }
@@ -422,11 +462,34 @@
         return value;
     }
 
+    // [data-i18n-skip] отмечает данные пользователя: имена объектов, логины, SQL. Внутри переводятся
+    // только элементы интерфейса, явно отмеченные [data-i18n]: кнопки, статусы, сообщения.
+    function isTranslatable(element) {
+        const marker = element?.closest('[data-i18n], [data-i18n-skip]');
+        return !marker || marker.hasAttribute('data-i18n');
+    }
+
+    // Наблюдатель видит и собственные изменения. Уже переведённое значение второй раз не переводится:
+    // иначе заменились бы слова в имени объекта, которое подставлено в перевод.
+    const translatedTexts = new WeakMap();
+    const translatedAttributes = new WeakMap();
+
+    function translateTextNode(node) {
+        if (translatedTexts.get(node) === node.nodeValue || !isTranslatable(node.parentElement)) return;
+        const translated = translateText(node.nodeValue);
+        translatedTexts.set(node, translated);
+        if (translated !== node.nodeValue) node.nodeValue = translated;
+    }
+
     function translateAttributes(element) {
+        if (!isTranslatable(element)) return;
         ['title', 'aria-label', 'placeholder', 'data-placeholder'].forEach(attribute => {
             if (!element.hasAttribute(attribute)) return;
             const current = element.getAttribute(attribute);
+            const known = translatedAttributes.get(element) || {};
+            if (known[attribute] === current) return;
             const translated = translateText(current);
+            translatedAttributes.set(element, {...known, [attribute]: translated});
             if (translated !== current) element.setAttribute(attribute, translated);
         });
     }
@@ -434,28 +497,19 @@
     function translateElement(root) {
         if (language !== 'en' || !root) return;
         if (root.nodeType === Node.TEXT_NODE) {
-            if (root.parentElement && root.parentElement.closest('[data-i18n-skip]')) return;
-            const translated = translateText(root.nodeValue);
-            if (translated !== root.nodeValue) root.nodeValue = translated;
+            translateTextNode(root);
             return;
         }
         if (root.nodeType !== Node.ELEMENT_NODE) return;
-        if (root.closest('[data-i18n-skip]')) return;
         translateAttributes(root);
         // translateAttributes(root) above only covers the root element itself; without this,
         // every translatable attribute on a DESCENDANT element (i.e. virtually every
         // static attribute rendered by the server, plus anything built via innerHTML) would
         // never be inspected, since the TreeWalker below only visits text nodes, not elements.
-        root.querySelectorAll('[title], [aria-label], [placeholder], [data-placeholder]').forEach(element => {
-            if (element.closest('[data-i18n-skip]')) return;
-            translateAttributes(element);
-        });
+        root.querySelectorAll('[title], [aria-label], [placeholder], [data-placeholder]').forEach(translateAttributes);
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         let node;
-        while ((node = walker.nextNode())) {
-            const translated = translateText(node.nodeValue);
-            if (translated !== node.nodeValue) node.nodeValue = translated;
-        }
+        while ((node = walker.nextNode())) translateTextNode(node);
     }
 
     window.DBStatI18n = {language, translate: translateText, translateElement};

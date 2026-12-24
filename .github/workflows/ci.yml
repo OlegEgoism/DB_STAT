@@ -100,6 +100,37 @@ jobs:
           pip install pip-audit
           pip-audit -r requirements.txt
 
+  # Те же тесты на Greengage 6 (ядро PostgreSQL 9.4) и 7 (ядро 12): сегменты, распределение строк и старые версии SQL.
+  # Образ latest обновляют разработчики Greengage, поэтому задача пока НЕ блокирует сборку.
+  greengage:
+    name: Greengage ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["6", "7"]
+    env:
+      SECRET_KEY: ci-only-secret-key-not-used-in-production
+      PG_TEST_PASSWORD: ci-pg-password
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcc libpq-dev
+          pip install -r requirements.txt
+          python manage.py collectstatic --noinput
+
+      - name: Run tests against Greengage
+        run: make test-gg GG=${{ matrix.version }}
+
   # Браузерные smoke-тесты (Playwright, каталог tests/e2e) на запущенном приложении и PostgreSQL.
   # Задача НЕ блокирует сборку: continue-on-error включён, пока тесты не докажут стабильность.
   # Когда несколько прогонов подряд зелёные, уберите строку continue-on-error: тогда падение

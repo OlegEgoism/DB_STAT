@@ -12,7 +12,7 @@ class CurrentUserPerRequestTests(TestCase):
 
     def _request(self):
         request = RequestFactory().post("/")
-        request.session = {settings.SESSION_USER_ID_KEY: self.user.pk}
+        request.session = {settings.SESSION_USER_ID_KEY: self.user.pk, settings.SESSION_AUTH_HASH_KEY: self.user.get_session_auth_hash()}
         return request
 
     def test_user_is_loaded_once_per_request(self):
@@ -37,7 +37,7 @@ class SearchAndFavoritesFilterTests(TestCase):
         self.user = DBUser.objects.create_user(login="filter_user", email="filter_user@example.com", password="pw-filter-12345")
         self.connection = DBConnection.objects.create(name="filter", host="db.internal", port=5432, database="app", username="reader", password="pw")
         self.request = RequestFactory().post("/")
-        self.request.session = {settings.SESSION_USER_ID_KEY: self.user.pk}
+        self.request.session = {settings.SESSION_USER_ID_KEY: self.user.pk, settings.SESSION_AUTH_HASH_KEY: self.user.get_session_auth_hash()}
 
     def _filter(self, payload, search=""):
         return _search_and_favorites_filter(self.request, payload, self.connection, search, ("t.relname",), "table", ("t.nspname", "t.relname"))

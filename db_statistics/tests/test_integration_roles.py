@@ -1,4 +1,8 @@
-from db_statistics.tests.pg_base import ROLE_GROUP, PostgresTestCase
+from django.conf import settings
+
+from db_statistics.models import DBConnection, DBUser
+from db_statistics.tests.pg_base import ROLE_GROUP, SCHEMA, PostgresTestCase
+from db_statistics.views.pool import _close_connection_pools_for
 
 
 class RolesIntegrationTests(PostgresTestCase):
@@ -28,3 +32,51 @@ class RolesIntegrationTests(PostgresTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["ok"])
+
+
+class OrdinaryRoleIntegrationTests(PostgresTestCase):
+    """Подключение под ролью без прав администратора базы: вкладки открываются, а размеры те же."""
+
+    ROLE = "dbstat_it_reader"
+
+    @classmethod
+    def _seed_target(cls):
+        super()._seed_target()
+        with cls._target_connection() as connection, connection.cursor() as cursor:
+            cursor.execute(f"DROP ROLE IF EXISTS {cls.ROLE}")
+            cursor.execute(f"CREATE ROLE {cls.ROLE} LOGIN PASSWORD 'reader-password'")
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        with cls._target_connection() as connection, connection.cursor() as cursor:
+            cursor.execute(f"DROP ROLE IF EXISTS {cls.ROLE}")
+
+    def setUp(self):
+        super().setUp()
+        self.reader = self._make_connection(name="reader", password="reader-password")
+        DBConnection.objects.filter(pk=self.reader.pk).update(username=self.ROLE)
+        self.user.connections.add(self.reader)
+        self.addCleanup(_close_connection_pools_for, self.reader.pk)
+
+    def test_every_tab_opens(self):
+        tabs = ["databases/overview", "databases/schemas", "tables/sizes", "views/list", "functions/list", "temp-tables/sizes", "toast-tables/sizes", "memory/overview", "maintenance/stats", "queries/active", "sessions/active", "transactions/idle", "locks/blocking"]
+        if self.reader.is_greenplum_compatible:
+            tabs += ["distribution/tables", "segments/info"]
+
+        statuses = {tab: self.post_json(f"/{tab}/", connection=self.reader).status_code for tab in tabs}
+
+        self.assertEqual(set(statuses.values()), {200}, statuses)
+
+    def test_sizes_are_the_same_as_for_administrator(self):
+        sizes = [self.post_json("/tables/sizes/", {"search": f"{SCHEMA}."}, connection=connection).json()["total_size_bytes"] for connection in (self.connection, self.reader)]
+
+        self.assertEqual(sizes[0], sizes[1])
+
+    def test_hidden_process_type_does_not_forbid_termination(self):
+        DBUser.objects.filter(pk=self.user.pk).update(role=settings.ADMIN_ROLE)
+        with self._target_connection() as other:
+            session = next(item for item in self.post_json("/sessions/active/", connection=self.reader).json()["sessions"] if item["pid"] == other.info.backend_pid)
+
+        # Есть ли право завершить чужую сессию, решает сама база.
+        self.assertTrue(session["can_terminate"])

@@ -1,13 +1,14 @@
 """Браузерные smoke-тесты: вход, сохранённое подключение, вкладки данных, поиск и выход.
 
 Нужны запущенное приложение (E2E_BASE_URL) и PostgreSQL из E2E_PG_*. Тесты сохраняют
-подключение к этой базе и на время теста поиска создают в ней две таблицы с TOAST-данными.
+подключение к этой базе и на время работы создают в ней таблицы с префиксом e2e_.
 Каждый тест работает в своём контексте браузера, подготовка идемпотентна, поэтому тесты
 можно запускать по отдельности и в любом порядке.
 """
 
 import os
 import re
+import threading
 
 import psycopg2
 import pytest
@@ -95,6 +96,27 @@ def is_toast_list_request(response):
     return response.request.method == "POST" and response.url.endswith("/toast-tables/sizes/")
 
 
+def connect_to_postgres():
+    connection = psycopg2.connect(host=PG_HOST, port=PG_PORT, user=PG_USER, password=PG_PASSWORD, dbname=PG_DATABASE, connect_timeout=5)
+    connection.autocommit = True
+    return connection
+
+
+@pytest.fixture
+def postgres():
+    """Отдельное соединение с PostgreSQL: схема e2e_probe создаётся заново и удаляется после теста."""
+    connection = connect_to_postgres()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("DROP SCHEMA IF EXISTS e2e_probe CASCADE")
+            cursor.execute("CREATE SCHEMA e2e_probe")
+        yield connection
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("DROP SCHEMA IF EXISTS e2e_probe CASCADE")
+        connection.close()
+
+
 @pytest.fixture
 def toast_probe_tables():
     """Создаёт таблицы с крупными случайными значениями: PostgreSQL выносит их в TOAST.
@@ -102,8 +124,7 @@ def toast_probe_tables():
     Значения случайные (md5), иначе сжатие уместит их в страницу основной таблицы и TOAST-таблица
     окажется пустой. Таблицы удаляются после теста.
     """
-    connection = psycopg2.connect(host=PG_HOST, port=PG_PORT, user=PG_USER, password=PG_PASSWORD, dbname=PG_DATABASE, connect_timeout=5)
-    connection.autocommit = True
+    connection = connect_to_postgres()
     try:
         with connection.cursor() as cursor:
             for table in TOAST_PROBE_TABLES:
@@ -203,3 +224,118 @@ def test_logout_returns_to_login_and_protects_home(page):
 
     page.goto("/")
     expect(page).to_have_url(LOGIN_URL)
+
+
+def test_lost_session_opens_login_instead_of_an_error(page):
+    open_home_with_connection(page)
+    page.context.clear_cookies(name="sessionid")
+
+    page.locator('#sidebar .nav-item[data-page="tables"]').click()
+
+    expect(page).to_have_url(re.compile(r"/login/\?expired=1$"))
+    expect(page.locator(".alert-info")).to_contain_text("Сессия завершена")
+
+
+def test_partitioned_table_is_one_row_that_opens_its_partitions(page, postgres):
+    with postgres.cursor() as cursor:
+        cursor.execute("CREATE TABLE e2e_probe.events (id int, day int) PARTITION BY RANGE (day)")
+        for day in range(3):
+            cursor.execute(f"CREATE TABLE e2e_probe.events_{day} PARTITION OF e2e_probe.events FOR VALUES FROM ({day}) TO ({day + 1})")
+    open_home_with_connection(page)
+    open_tab(page, "tables")
+    page.locator("#tableSearchInput").fill("e2e_probe")
+    rows = page.locator("#tableSizesTableBody tr")
+    expect(rows).to_have_count(1, timeout=SLOW_TIMEOUT_MS)
+
+    rows.get_by_role("button", name="Партиций: 3").click()
+    expect(page.locator("#tablePartitionsName")).to_have_text("e2e_probe.events")
+    expect(rows).to_have_count(3, timeout=SLOW_TIMEOUT_MS)
+
+    page.locator("#tablePartitionsCloseBtn").click()
+    expect(rows).to_have_count(1, timeout=SLOW_TIMEOUT_MS)
+    expect(page.locator("#tableSearchInput")).to_have_value("e2e_probe")
+
+
+def test_english_interface_does_not_translate_object_names(page, postgres):
+    # Все эти слова есть в словаре интерфейса, поэтому раньше таблица «Пользователи» становилась Users.
+    with postgres.cursor() as cursor:
+        cursor.execute('CREATE TABLE e2e_probe."Пользователи" (id int)')
+    open_home_with_connection(page)
+    page.locator("#interfaceLanguage").evaluate("select => { select.value = 'en'; document.getElementById('interfaceLanguageSaveBtn').click(); }")
+    expect(page.locator('#sidebar .nav-item[data-page="tables"]')).to_contain_text("Tables", timeout=SLOW_TIMEOUT_MS)
+    open_tab(page, "tables")
+    page.locator("#tableSearchInput").fill("e2e_probe")
+
+    expect(page.locator("#tableSizesCount")).to_have_text("1 of 1 tables", timeout=SLOW_TIMEOUT_MS)
+    expect(page.locator("#tableSizesTableBody")).to_contain_text("Пользователи")
+    expect(page.locator("#tableDistributionChart")).not_to_contain_text("Users")
+
+
+def test_cancelled_query_keeps_its_session(page, postgres):
+    query = "SELECT pg_sleep(60) /* e2e_cancel_probe */"
+
+    def run_until_cancelled():
+        with postgres.cursor() as cursor, pytest.raises(psycopg2.errors.QueryCanceled):
+            cursor.execute(query)
+
+    pid = postgres.info.backend_pid
+    worker = threading.Thread(target=run_until_cancelled, daemon=True)
+    worker.start()
+    open_home_with_connection(page)
+    open_tab(page, "queries")
+    row = page.locator("#activeQueriesTableBody tr", has_text="e2e_cancel_probe")
+    expect(row).to_have_count(1, timeout=SLOW_TIMEOUT_MS)
+
+    row.get_by_role("button", name=f"Отменить запрос PID {pid}").click()
+    page.locator("#backendTerminationConfirmBtn").click()
+
+    expect(row).to_have_count(0, timeout=SLOW_TIMEOUT_MS)
+    worker.join(5)
+    with postgres.cursor() as cursor:
+        cursor.execute("SELECT 1")
+        assert cursor.fetchone() == (1,)
+
+
+def test_sidebar_works_from_the_keyboard(page):
+    open_home_with_connection(page)
+    for key, tab_id in (("Enter", "views"), ("Space", "functions")):
+        item = page.locator(f'#sidebar .nav-item[data-page="{tab_id}"]')
+        item.focus()
+        page.keyboard.press(key)
+        expect(page.locator(f"#page-{tab_id}")).to_have_class(re.compile(r"\bactive\b"))
+        expect(item).to_have_attribute("aria-current", "page")
+    expect(page.locator("#sidebar [aria-current]")).to_have_count(1)
+
+
+def test_long_table_name_stays_inside_its_column(page, postgres):
+    with postgres.cursor() as cursor:
+        cursor.execute("CREATE TABLE e2e_probe.very_long_table_name_for_monthly_customer_transactions_archive (id int)")
+    page.set_viewport_size({"width": 1366, "height": 768})
+    open_home_with_connection(page)
+    open_tab(page, "tables")
+    page.locator("#tableSearchInput").fill("e2e_probe")
+    cell = page.locator("#tableSizesTableBody td", has_text="very_long_table_name")
+    expect(cell).to_have_count(1, timeout=SLOW_TIMEOUT_MS)
+    assert cell.evaluate("cell => cell.scrollWidth <= cell.clientWidth")
+
+
+def test_lost_connection_to_the_application_is_explained(page):
+    open_home_with_connection(page)
+    page.context.set_offline(True)
+    open_tab(page, "views")
+    expect(page.locator("#viewsTableBody")).to_contain_text("Нет связи с сервером DB STAT", timeout=SLOW_TIMEOUT_MS)
+
+
+def test_english_error_is_fully_translated(page):
+    login(page)
+    page.locator("#interfaceLanguage").evaluate("select => { select.value = 'en'; document.getElementById('interfaceLanguageSaveBtn').click(); }")
+    expect(page.locator('#sidebar .nav-item[data-page="settings"]')).to_contain_text("Settings", timeout=SLOW_TIMEOUT_MS)
+    for action in ("Не удалось получить активные запросы", "Не удалось получить размеры таблиц", "Не удалось выполнить VACUUM для a.b", "Не удалось получить обзор БД", "Не удалось получить статистику обслуживания", "Не удалось получить список таблиц"):
+        for reason in (
+            "Ключ шифрования изменился: введите пароль подключения заново",
+            "Сервер БД не отвечает: проверьте его доступность и повторите через несколько секунд",
+            "Подробности см. в журнале сервера приложения",
+            "Превышен лимит соединений с целевой БД: попробуйте позже",
+        ):
+            translated = page.evaluate("text => window.DBStatI18n.translate(text)", f"{action}. {reason}")
+            assert not re.search("[А-Яа-яЁё]", translated), translated

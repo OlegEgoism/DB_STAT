@@ -13,9 +13,9 @@ def _body(response):
 
 
 class _ExhaustedPool:
-    """Имитирует пул, в котором все соединения заняты: getconn() бросает PoolError."""
+    """Имитирует пул, в котором все соединения заняты: checkout() бросает PoolError."""
 
-    def getconn(self, key=None):
+    def checkout(self):
         raise PoolError("connection pool exhausted")
 
 
