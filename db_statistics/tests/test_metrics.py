@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import tempfile
 from datetime import timedelta
@@ -141,6 +142,7 @@ class BackupTests(TransactionTestCase):
             copy = sqlite3.connect(target)
             self.assertEqual(copy.execute("SELECT name FROM db_connection").fetchall(), [("prod",)])
             copy.close()
-            self.assertEqual(target.stat().st_mode & 0o077, 0)
+            if os.name != "nt":  # в Windows доступ определяют права каталога
+                self.assertEqual(target.stat().st_mode & 0o077, 0)
             with self.assertRaises(CommandError):
                 call_command("backup_db", str(target), stdout=StringIO())

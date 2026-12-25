@@ -40,7 +40,7 @@ class StartupSweepTests(TestCase):
 
     @mock.patch("db_statistics.views.maintenance._submit_maintenance_job")
     def test_interrupted_job_is_not_repeated_after_connection_was_edited(self, submit_maintenance):
-        job = MaintenanceJob.objects.create(connection=self.connection, operation="vacuum", schema_name="s", table_name="t", status="running", started=timezone.now())
+        job = MaintenanceJob.objects.create(connection=self.connection, operation="vacuum", schema_name="s", table_name="t", status="running", started=timezone.now() - timedelta(seconds=1))
         self.connection.host = "new.internal"
         self.connection.save()
 

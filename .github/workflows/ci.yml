@@ -54,7 +54,12 @@ jobs:
       - name: Apply migrations
         run: python manage.py migrate --noinput --fake-initial
       - name: Run tests
-        run: python manage.py test -v 2
+        shell: bash
+        run: python manage.py test 2>&1 | tee test.log
+      # Журнал виден только после входа в GitHub, а сводка — всем.
+      - name: Show failed tests in the summary
+        if: failure()
+        run: python scripts/failed_tests.py test.log
 
   lint-and-test:
     runs-on: ubuntu-latest

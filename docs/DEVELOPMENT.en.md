@@ -234,7 +234,7 @@ E2E_PG_PASSWORD=... python -m pytest tests/e2e -q
 
 Service commands:
 
-- `python manage.py backup_db <file or directory>` — a verified copy of the application database without stopping it.
+- `python manage.py backup_db <file or directory>` — a verified copy of the application database without stopping it. On Windows everyone with access to the folder can read the copy, so choose a private folder.
 - `python manage.py purge_audit --older-than-days 365` — how many old audit records can be deleted; with `--yes` it deletes them. The log is never cleaned automatically.
 - `python manage.py encrypt_connection_passwords` — run once to encrypt connection passwords stored in plain text after an upgrade from an old version. Safe to repeat.
 - `python manage.py recover_maintenance_jobs` — requeue interrupted background jobs (VACUUM/ANALYZE, PDF reports) after an abrupt stop. VACUUM FULL and operations older than an hour are not repeated: they are marked as failed. Happens automatically in Docker and with `runserver`.

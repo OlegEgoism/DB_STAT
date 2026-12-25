@@ -1,4 +1,5 @@
 import json
+from io import StringIO
 
 from django.core.management import call_command
 from django.db import connection
@@ -40,15 +41,15 @@ class EnsureIndexesTests(TransactionTestCase):
             cursor.execute("DROP INDEX IF EXISTS db_audit_username_created")
         self.assertNotIn("db_audit_username_created", _index_names("db_audit"))
 
-        call_command("ensure_indexes", stdout=open("/dev/null", "w"))
+        call_command("ensure_indexes", stdout=StringIO())
 
         self.assertIn("db_audit_username_created", _index_names("db_audit"))
 
     def test_second_run_is_a_no_op(self):
-        call_command("ensure_indexes", stdout=open("/dev/null", "w"))
+        call_command("ensure_indexes", stdout=StringIO())
         before = _index_names("db_maintenance_job")
 
-        call_command("ensure_indexes", stdout=open("/dev/null", "w"))
+        call_command("ensure_indexes", stdout=StringIO())
 
         self.assertEqual(before, _index_names("db_maintenance_job"))
 
