@@ -13,7 +13,7 @@ def memory_sql(server):
             {setting_sql("maintenance_work_mem")} AS maintenance_work_mem,
             {setting_sql("statement_mem")} AS statement_mem,
             {setting_sql("max_statement_mem")} AS max_statement_mem,
-            (SELECT pg_database_size(%s))::bigint AS total_size_bytes,
+            (SELECT pg_database_size(current_database()))::bigint AS total_size_bytes,
             relation_totals.index_bytes,
             relation_totals.temp_bytes,
             relation_totals.materialized_bytes

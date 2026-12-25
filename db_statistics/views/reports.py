@@ -156,6 +156,15 @@ def _register_fonts():
     return "DBStatSans", "DBStatSans-Bold"
 
 
+def _report_bytes(value):
+    """Размер для отчёта: единицы на языке отчёта."""
+    text = _format_bytes(int(value or 0))
+    if translation.get_language() != "en":
+        return text
+    number, unit = text.split(" ")
+    return f"{number} { ({'Б': 'B', 'КБ': 'KB', 'МБ': 'MB', 'ГБ': 'GB', 'ТБ': 'TB'}[unit]) }"
+
+
 def _text(value, limit=500):
     if isinstance(value, datetime) and timezone.is_aware(value):
         value = _format_local_datetime(value)
@@ -236,14 +245,16 @@ def _collect_sections(db_connection, source):
         rows, warning = _collect(source, title, query, params)
         if title == _("Общая информация") and rows:
             row = list(rows[0])
-            row[2] = _format_bytes(int(row[2] or 0))
+            row[2] = _report_bytes(row[2])
             rows = [[headers[index], value] for index, value in enumerate(row)]
             headers = [_("Показатель"), _("Значение")]
         elif title == _("Сводка производительности") and rows:
             row = list(rows[0])
-            row[12] = _format_bytes(int(row[12] or 0))
+            row[12] = _report_bytes(row[12])
             rows = [[headers[index], value] for index, value in enumerate(row)]
             headers = [_("Показатель"), _("Значение")]
+        elif title == _("Ожидания сессий") and translation.get_language() == "en":
+            rows = [["CPU / not waiting" if row[0] == "CPU / без ожидания" else row[0], *row[1:]] for row in rows]
         sections.append({"title": title, "headers": headers, "rows": rows, "warning": warning})
     return sections
 
@@ -379,14 +390,38 @@ def _build_pdf(db_connection, db_user, sections):
     return buffer
 
 
+def _column_widths(rows, fonts, size, available):
+    """Ширины столбцов. ReportLab сам отдал бы всё место длинному тексту без пробелов и не уместил бы соседние столбцы."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    padding = 10
+    columns = list(zip(*rows, strict=True))
+    share = available / len(columns)
+    natural, minimal = [], []
+    for column in columns:
+        texts = [_text(cell) for cell in column]
+        width = max(stringWidth(text, font, size) for text, font in zip(texts, fonts, strict=True)) + padding
+        word = max(stringWidth(part, font, size) for text, font in zip(texts, fonts, strict=True) for part in text.split() or [""]) + padding
+        natural.append(width)
+        minimal.append(min(word, share))
+    if sum(natural) <= available:
+        return natural
+    spare = (available - sum(minimal)) / sum(full - least for full, least in zip(natural, minimal, strict=True))
+    return [least + (full - least) * spare for full, least in zip(natural, minimal, strict=True)]
+
+
 def _pdf_table(rows, normal, bold, header=True):
     from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import Paragraph, Table, TableStyle
 
     data = [[Paragraph(_text(cell), ParagraphStyle("cell", parent=normal, fontName=bold if header and row_index == 0 else normal.fontName)) for cell in row] for row_index, row in enumerate(rows)]
-    table = Table(data, repeatRows=1 if header else 0, hAlign="LEFT", spaceAfter=3 * mm)
+    fonts = [bold if header and index == 0 else normal.fontName for index in range(len(rows))]
+    # Поля страницы — 12 мм с каждой стороны, ещё 12 пунктов занимают отступы рамки ReportLab.
+    widths = _column_widths(rows, fonts, normal.fontSize, landscape(A4)[0] - 24 * mm - 12)
+    table = Table(data, colWidths=widths, repeatRows=1 if header else 0, hAlign="LEFT", spaceAfter=3 * mm)
     commands = [("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cbd5e1")), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4)]
     if header:
         commands.extend([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8f0ff")), ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#1e3a8a"))])

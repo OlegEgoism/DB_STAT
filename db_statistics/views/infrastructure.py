@@ -16,7 +16,7 @@ def database_overview(request):
     if error_response:
         return error_response
 
-    result, error_response = _query_or_error("Не удалось получить обзор БД", lambda: _fetch_db_resultsets(db_connection, (infrastructure_sql.overview_sql, [db_connection.database]), (infrastructure_sql.EXTENSIONS_SQL, None)))
+    result, error_response = _query_or_error("Не удалось получить обзор БД", lambda: _fetch_db_resultsets(db_connection, (infrastructure_sql.overview_sql, []), (infrastructure_sql.EXTENSIONS_SQL, None)))
     if error_response:
         return error_response
     overview_rows, extension_rows = result

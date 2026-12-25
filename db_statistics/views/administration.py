@@ -31,7 +31,7 @@ def memory_overview(request):
     if error_response:
         return error_response
 
-    row, error_response = _query_or_error("Не удалось получить параметры памяти", lambda: _fetch_db_row(db_connection, administration_sql.memory_sql, [db_connection.database]))
+    row, error_response = _query_or_error("Не удалось получить параметры памяти", lambda: _fetch_db_row(db_connection, administration_sql.memory_sql, []))
     if error_response:
         return error_response
     total_bytes, index_bytes, temp_bytes, materialized_bytes = (int(value or 0) for value in row[6:10])

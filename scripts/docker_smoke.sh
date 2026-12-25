@@ -23,7 +23,7 @@ docker run -d --name "$NAME" -v "$NAME:/app/data" --health-interval 2s -p 127.0.
   -e SECRET_KEY=smoke-only-not-a-secret-0123456789-abcdefghijklmnopqrstuv -e DB_CONNECTION_ENCRYPTION_KEY=smoke-only \
   -e INITIAL_ADMIN_PASSWORD=smoke-only-password "$IMAGE" >/dev/null
 wait_healthy
-curl -fsS "http://$(docker port "$NAME" 8000 | head -n 1)/login/" | grep -q identifierInput
+curl -fsS "http://$(docker port "$NAME" 8000 | head -n 1)/login/" | grep identifierInput >/dev/null
 docker exec "$NAME" sh -c 'cat /proc/[0-9]*/status' | grep -c '^Name:.*gunicorn' >/dev/null
 docker exec -u appuser "$NAME" python manage.py backup_db /app/data/copy.sqlite3
 docker restart -t 40 "$NAME" >/dev/null

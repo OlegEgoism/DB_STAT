@@ -59,5 +59,5 @@ def overview_sql(server):
             (SELECT oldest.xid_age FROM ({xid_age_sql(server)}) AS oldest) AS xid_age
         FROM (SELECT 1) AS single_row
         LEFT JOIN {database_stats_source(server)} AS database_stats
-            ON database_stats.datname = %s;
+            ON database_stats.datname = current_database();
     """

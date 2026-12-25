@@ -2458,6 +2458,8 @@ body {
 
     .connection-manager {
         flex-wrap: wrap;
+        height: auto;
+        min-height: 40px;
         padding: 6px 12px;
     }
 

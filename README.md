@@ -9,7 +9,11 @@ DB STAT — веб-приложение для мониторинга и диа�
 <table>
   <tr>
     <td align="center"><img src="screenshots/db.png" width="420" alt="Дашборд базы"><br><sub>База данных — размер и активность</sub></td>
+    <td align="center"><img src="screenshots/health.png" width="420" alt="Состояние сервера"><br><sub>Состояние сервера — проверки и история</sub></td>
+  </tr>
+  <tr>
     <td align="center"><img src="screenshots/session.png" width="420" alt="Сессии"><br><sub>Сессии — кто и что делает сейчас</sub></td>
+    <td align="center"><img src="screenshots/statements.png" width="420" alt="Тяжёлые запросы"><br><sub>Тяжёлые запросы — на что уходит время</sub></td>
   </tr>
   <tr>
     <td align="center"><img src="screenshots/memory.png" width="420" alt="Память"><br><sub>Память — параметры и использование</sub></td>
@@ -33,6 +37,8 @@ db-stat - [olegegoism/db-stat](https://hub.docker.com/r/olegegoism/db-stat)
 ## Установка и запуск
 
 Подробная инструкция — в [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+Как пользоваться: [руководство по разделам](docs/USER_GUIDE.md). Что изменилось: [CHANGELOG](CHANGELOG.md).
 
 ## Лицензия
 

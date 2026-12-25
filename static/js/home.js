@@ -688,12 +688,14 @@
     }
 
     function initConnectionAccess() {
+        const openButton = document.getElementById('connectionAccessBtn');
+        if (!openButton) return; // у аналитика кнопки нет
         const modalElement = document.getElementById('connectionAccessModal');
         const list = document.getElementById('connectionAccessList');
         const saveButton = document.getElementById('connectionAccessSaveBtn');
         let connectionId = null;
         let requestId = 0;
-        document.getElementById('connectionAccessBtn').addEventListener('click', () => {
+        openButton.addEventListener('click', () => {
             const conn = connections.find(item => String(item.id) === String(activeConnectionId));
             if (!canManageAccess(conn)) return;
             const currentRequestId = ++requestId;
@@ -4782,6 +4784,8 @@
 
     // «Назад», «Вперёд» и правка адреса вручную.
     function openAddress() {
+        // Открытое окно относится к прежней странице и прежнему подключению.
+        document.querySelectorAll('.modal.show').forEach(element => bootstrap.Modal.getInstance(element)?.hide());
         const {connectionId, pageId} = readAddress();
         if (!connectionId || !connections.length) return;
         if (String(activeConnectionId) !== connectionId) {
@@ -5421,7 +5425,8 @@
             return;
         }
         const payload = getConnectionFormData();
-        const conn = connections.find(c => String(c.id) === String(activeConnectionId));
+        // Удаляется подключение из формы: активное за это время могло смениться.
+        const conn = connections.find(c => String(c.id) === String(payload.id || activeConnectionId));
         if (!conn) {
             showToast('⚠️ Подключение не выбрано');
             return;
@@ -5436,9 +5441,11 @@
         }
 
         const finishDelete = message => {
-            connections = connections.filter(item => String(item.id) !== String(activeConnectionId));
-            activeConnectionId = connections[0]?.id || null;
-            persistActiveConnectionId(activeConnectionId);
+            connections = connections.filter(item => String(item.id) !== String(conn.id));
+            if (String(activeConnectionId) === String(conn.id)) {
+                activeConnectionId = connections[0]?.id || null;
+                persistActiveConnectionId(activeConnectionId);
+            }
             populateConnectionSelect();
             openActiveConnection();
             modalInstance.hide();
@@ -5474,7 +5481,7 @@
             .then(() => connectionRequest(connectionApiUrl, payload))
             .then(data => {
                 const savedConnection = {...data.connection, status: 'online'};
-                const existingIndex = connections.findIndex(conn => String(conn.id) === String(savedConnection.id) || (connectionModalMode === 'edit' && String(conn.id) === String(activeConnectionId)));
+                const existingIndex = connections.findIndex(conn => String(conn.id) === String(savedConnection.id) || (connectionModalMode === 'edit' && !payload.id && String(conn.id) === String(activeConnectionId)));
                 if (existingIndex >= 0) {
                     connections[existingIndex] = savedConnection;
                 } else {
@@ -5564,8 +5571,8 @@
     // ============================
     function showToast(message) {
         document.getElementById('toastMessage').textContent = translateInterfaceText(message);
-        const toast = new bootstrap.Toast(document.getElementById('liveToast'));
-        toast.show();
+        // Один экземпляр на все сообщения: иначе таймер прежнего скрыл бы новое раньше времени.
+        bootstrap.Toast.getOrCreateInstance(document.getElementById('liveToast')).show();
     }
 
     // ============================

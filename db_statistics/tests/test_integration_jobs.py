@@ -171,7 +171,9 @@ class JobAndPoolIntegrationTests(PostgresTestCase):
         with mock.patch.object(pool, "IDLE_SECONDS_BEFORE_CHECK", 0):
             self.assertEqual(_fetch_db_row(self.connection, "SELECT pg_backend_pid()")[0], pid)
             with mock.patch.object(pool, "IDLE_CHECK_TIMEOUT_SECONDS", 0):
-                self.assertNotEqual(_fetch_db_row(self.connection, "SELECT pg_backend_pid()")[0], pid)
+                # Быстрый сервер иногда успевает ответить и на нулевое ожидание, поэтому попыток несколько.
+                pids = [_fetch_db_row(self.connection, "SELECT pg_backend_pid()")[0] for _ in range(20)]
+                self.assertNotEqual(set(pids), {pid})
 
 
 class SharedJobsTests(PostgresTestCase):

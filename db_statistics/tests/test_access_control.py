@@ -8,7 +8,7 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from db_statistics.models import DBAudit, DBConnection, DBUser
+from db_statistics.models import DBAudit, DBConnection, DBUser, HealthEvent, MaintenanceJob, MetricSample
 from db_statistics.urls import urlpatterns
 
 PASSWORD = "correct-horse-battery"
@@ -50,6 +50,31 @@ class AccessControlTests(TestCase):
 
         self.assertEqual(self._post("/connections/", host="new.internal").status_code, 400)
         self.assertEqual(self._post("/connections/", host="new.internal", password="new-secret").status_code, 200)
+
+    def test_new_address_drops_queue_and_history_of_old_server(self):
+        job = MaintenanceJob.objects.create(connection=self.connection, operation="vacuum_full", schema_name="s", table_name="t")
+        MetricSample.objects.create(connection=self.connection, created=timezone.now(), values={"replicas": 2})
+        event = HealthEvent.objects.create(connection=self.connection, key="replicas", label="Реплики", level="warning", message="x")
+        self._login("boss")
+
+        self.assertEqual(self._post("/connections/", name="renamed").status_code, 200)
+        self.assertEqual(MaintenanceJob.objects.get(pk=job.pk).status, "queued")
+
+        self.assertEqual(self._post("/connections/", host="new.internal", password="new-secret").status_code, 200)
+        self.assertEqual(MaintenanceJob.objects.get(pk=job.pk).status, "failed")
+        self.assertFalse(self.connection.metric_samples.exists())
+        self.assertIsNotNone(HealthEvent.objects.get(pk=event.pk).resolved)
+
+    def test_connection_without_creator_is_not_given_to_a_stranger(self):
+        DBConnection.objects.update(created_user=None)
+        self.other.connections.clear()
+        self._login("other")
+        self.assertEqual(self._post("/connections/", id=None).status_code, 403)
+
+        self._login_as_another("boss")
+        self.assertEqual(self._post("/connections/", id=None).status_code, 200)
+        self.connection.refresh_from_db()
+        self.assertEqual((self.connection.created_user, self.connection.get_password()), (self.admin, "stored-secret"))
 
     def test_deleted_connection_forgets_password_and_access(self):
         self._login("boss")

@@ -22,6 +22,40 @@ jobs:
       - name: Test cross-platform job locks
         run: python -m unittest db_statistics.tests.test_job_locks -v
 
+  # Приложение целиком на Windows и macOS: миграции и тесты, которым не нужен PostgreSQL.
+  app-portability:
+    name: Application (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    env:
+      SECRET_KEY: ci-only-secret-key-not-used-in-production
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Для Windows у psycopg2 есть готовая сборка, на macOS он собирается с libpq.
+      - name: Install libpq (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libpq openssl@3
+          echo "$(brew --prefix libpq)/bin" >> "$GITHUB_PATH"
+          echo "LDFLAGS=-L$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
+          echo "CPPFLAGS=-I$(brew --prefix openssl@3)/include" >> "$GITHUB_ENV"
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+      - name: Collect static files
+        run: python manage.py collectstatic --noinput
+      - name: Apply migrations
+        run: python manage.py migrate --noinput --fake-initial
+      - name: Run tests
+        run: python manage.py test -v 2
+
   lint-and-test:
     runs-on: ubuntu-latest
     env:
@@ -131,10 +165,6 @@ jobs:
       - name: Run tests against Greengage
         run: make test-gg GG=${{ matrix.version }}
 
-  # Браузерные smoke-тесты (Playwright, каталог tests/e2e) на запущенном приложении и PostgreSQL.
-  # Задача НЕ блокирует сборку: continue-on-error включён, пока тесты не докажут стабильность.
-  # Когда несколько прогонов подряд зелёные, уберите строку continue-on-error: тогда падение
-  # e2e станет блокирующим.
   # Образ собирается и запускается так же, как у пользователя: миграции, создание администратора, запуск от appuser,
   # затем перезапуск на том же томе.
   docker:
@@ -146,6 +176,10 @@ jobs:
       - name: Start, check and restart on the same volume
         run: bash scripts/docker_smoke.sh db-stat
 
+  # Браузерные smoke-тесты (Playwright, каталог tests/e2e) на запущенном приложении и PostgreSQL.
+  # Задача НЕ блокирует сборку: continue-on-error включён, пока тесты не докажут стабильность.
+  # Когда несколько прогонов подряд зелёные, уберите строку continue-on-error: тогда падение
+  # e2e станет блокирующим.
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 20

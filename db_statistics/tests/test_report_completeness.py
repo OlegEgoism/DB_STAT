@@ -1,10 +1,11 @@
 import io
+from datetime import timedelta
 from unittest import mock
 
 from django.test import TestCase
 
-from db_statistics.models import DBConnection, ReportJob
-from db_statistics.views.reports import _run_report_job
+from db_statistics.models import DBConnection, DBUser, ReportJob
+from db_statistics.views.reports import _build_pdf, _run_report_job
 
 FAILED_RU = "Блокировки"
 FAILED_EN = "Locks"
@@ -50,3 +51,15 @@ class ReportCompletenessTests(TestCase):
 
         self.assertEqual(job.status, "completed")
         self.assertEqual(job.message, "PDF-отчёт готов к скачиванию")
+
+
+class LongTextTests(TestCase):
+    def test_long_text_without_spaces_fits_into_the_page(self):
+        connection = DBConnection(name="target", host="db.internal", port=5432, database="app", username="reader")
+        long_texts = ("x" * 800, "SELECT 1 WHERE id IN (" + ",".join(map(str, range(400))) + ")", "слово " * 200)
+        for columns in (2, 5, 7, 10):
+            for text in long_texts:
+                row = [4242, "postgres", "active", timedelta(seconds=3), "psql", None, 1, 2, 3][: columns - 1] + [text]
+                section = {"title": "Раздел", "headers": ["PID", "Пользователь", "Состояние", "Длительность", "Приложение", "Клиент", "A", "B", "C"][: columns - 1] + ["SQL"], "rows": [row], "warning": None}
+                with self.subTest(columns=columns, text=text[:10]):
+                    self.assertTrue(_build_pdf(connection, DBUser(login="admin"), [section]).getvalue().startswith(b"%PDF"))

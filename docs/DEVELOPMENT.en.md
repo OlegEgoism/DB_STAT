@@ -1,6 +1,6 @@
 # Installation, running and development of DB STAT
 
-The short description is in the [README](../README.en.md).
+The short description is in the [README](../README.en.md), the [user guide](USER_GUIDE.en.md) explains how to use the application, and the [CHANGELOG](../CHANGELOG.en.md) lists changes by version.
 
 ## Running in Docker
 
@@ -26,12 +26,39 @@ docker run -d --name db-stat --restart unless-stopped -p 8000:8000 \
 
 ## Update
 
+Read "Before you update" in the [CHANGELOG](../CHANGELOG.en.md): it says what will change.
+
+### Docker
+
+1. Back up the data as described [below](#backup).
+2. Replace the container:
+
 ```bash
 docker pull olegegoism/db-stat:latest
-docker stop db-stat && docker rm db-stat
+docker stop -t 40 db-stat && docker rm db-stat
 ```
 
-Start the container with the same `docker run` command, with the same `-v` and `-e` options. Data stays in the `db-stat-data` volume.
+3. Start it with the same `docker run` command, with the same `-v` and `-e` options. Data stays in the `db-stat-data` volume, and migrations are applied automatically.
+
+Remove the container only if the data is in a named volume (`-v db-stat-data:/app/data`): an anonymous volume will not be attached to the new container.
+
+### Without Docker
+
+Stop the application, copy its database and update the code:
+
+```bash
+cp db.sqlite3 db-stat-backup.sqlite3
+git pull
+pip install -r requirements.txt
+python manage.py migrate --noinput --fake-initial
+python manage.py ensure_indexes
+```
+
+Start the application again. For a production server with `DEBUG=False`, also run `python manage.py collectstatic --noinput` first.
+
+### Going back to the previous version
+
+Migrations change the application database, so the previous version needs a copy made before the update. Restore it and start the previous image or code.
 
 ## Backup
 
@@ -181,7 +208,23 @@ make lint      # ruff check
 make format    # ruff format
 ```
 
-Playwright browser tests (`tests/e2e`) check sign-in, a saved connection and the tabs. They need a running application (`make run`) and PostgreSQL. The application address is set by `E2E_BASE_URL` (default `http://127.0.0.1:8000`).
+### Project structure
+
+| Path | Contents |
+|---|---|
+| `db/settings.py` | Settings and environment variables |
+| `db_statistics/views/` | Request handlers by page; `pool.py` holds connections to target databases |
+| `db_statistics/queries/` | SQL for target databases. The text depends on server version and database type |
+| `db_statistics/metrics.py` | Metric history, events and notifications |
+| `db_statistics/job_recovery.py`, `job_locks.py` | Recovery and locks of background jobs |
+| `db_statistics/tests/` | Tests; `test_integration_*` work with a real database server |
+| `static/js/home.js`, `i18n.js` | The interface and its English translation |
+
+Background jobs run in threads of the application itself, so no separate worker is needed. Application data is stored in SQLite, and connection passwords are encrypted.
+
+### Browser tests
+
+Playwright tests (`tests/e2e`) check sign-in, a saved connection and the tabs. They need a running application (`make run`) and PostgreSQL. The application address is set by `E2E_BASE_URL` (default `http://127.0.0.1:8000`).
 
 ```bash
 pip install -r requirements.txt -r requirements-e2e.txt

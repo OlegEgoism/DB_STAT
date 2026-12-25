@@ -39,6 +39,18 @@ class StartupSweepTests(TestCase):
         submit_report.assert_not_called()
 
     @mock.patch("db_statistics.views.maintenance._submit_maintenance_job")
+    def test_interrupted_job_is_not_repeated_after_connection_was_edited(self, submit_maintenance):
+        job = MaintenanceJob.objects.create(connection=self.connection, operation="vacuum", schema_name="s", table_name="t", status="running", started=timezone.now())
+        self.connection.host = "new.internal"
+        self.connection.save()
+
+        resubmit_queued_jobs()
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, "failed")
+        submit_maintenance.assert_not_called()
+
+    @mock.patch("db_statistics.views.maintenance._submit_maintenance_job")
     @mock.patch("db_statistics.views.reports._submit_report_job")
     def test_startup_sweep_submits_queued_jobs(self, submit_report, submit_maintenance):
         queued = MaintenanceJob.objects.create(connection=self.connection, operation="analyze", schema_name="s", table_name="t", status="queued")

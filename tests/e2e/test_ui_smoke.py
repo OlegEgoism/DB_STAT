@@ -270,6 +270,59 @@ def test_address_opens_the_page_and_back_returns(page):
     expect(page.locator("#connectionSelectLabel")).to_have_text(CONNECTION_NAME)
 
 
+def test_back_closes_the_dialog_of_the_previous_page(page):
+    open_home_with_connection(page)
+    open_tab(page, "tables")
+    page.locator("#connectionEditBtn").click()
+    expect(page.locator("#connectionModal")).to_be_visible()
+    page.wait_for_function("document.querySelector('#connectionModal').getAttribute('aria-modal') === 'true' && !bootstrap.Modal.getInstance('#connectionModal')._isTransitioning")
+    page.go_back()
+    expect(page.locator("#connectionModal")).to_be_hidden()
+
+
+def test_deleting_from_the_dialog_uses_the_connection_of_the_form(page):
+    """Даже если активное подключение сменилось, удаляется и называется то, что открыто в окне."""
+    open_home_with_connection(page)
+    page.locator("#connectionEditBtn").click()
+    expect(page.locator("#connectionModal")).to_be_visible()
+    page.locator("#connId").evaluate("input => { input.value = '999999'; }")
+    prompts = []
+    page.on("dialog", lambda dialog: (prompts.append(dialog.message), dialog.dismiss()))
+    page.locator("#connectionDeleteBtn").click()
+    expect(page.locator("#toastMessage")).to_contain_text("Подключение не выбрано")
+    assert prompts == []
+
+
+def test_analyst_page_works_without_js_errors(page, chromium_browser, base_url):
+    page.goto("/admin/login/?next=/admin/db_statistics/dbuser/add/")
+    page.locator("#id_username").fill(ADMIN_LOGIN)
+    page.locator("#id_password").fill(ADMIN_PASSWORD)
+    page.locator("input[type='submit']").click()
+    page.locator("#id_login").fill("e2e_analyst")
+    page.locator("#id_email").fill("e2e_analyst@example.com")
+    page.locator("#id_role").select_option("Аналитик")
+    page.locator("#id_password1").fill("Quiet-Harbor-4821")
+    page.locator("#id_password2").fill("Quiet-Harbor-4821")
+    page.locator("input[name='_save']").click()
+    # При повторном запуске пользователь уже есть: форма ответит ошибкой, и это тоже подходит (вход ниже проверит пароль).
+    expect(page.locator(".messagelist .success, .errorlist").first).to_be_visible(timeout=SLOW_TIMEOUT_MS)
+
+    context = chromium_browser.new_context(base_url=base_url, locale="ru-RU")
+    try:
+        analyst = context.new_page()
+        js_errors = []
+        analyst.on("pageerror", lambda error: js_errors.append(str(error)))
+        analyst.goto("/login/")
+        analyst.locator("#identifierInput").fill("e2e_analyst")
+        analyst.locator("#passwordInput").fill("Quiet-Harbor-4821")
+        analyst.locator("form button[type='submit']").click()
+        expect(analyst.locator("#sessionCountdown strong")).to_have_text(re.compile(r"\d\d:\d\d:\d\d"), timeout=SLOW_TIMEOUT_MS)
+        open_tab(analyst, "settings")
+        assert js_errors == []
+    finally:
+        context.close()
+
+
 def test_partitioned_table_is_one_row_that_opens_its_partitions(page, postgres):
     with postgres.cursor() as cursor:
         cursor.execute("CREATE TABLE e2e_probe.events (id int, day int) PARTITION BY RANGE (day)")

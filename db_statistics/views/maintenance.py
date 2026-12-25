@@ -224,11 +224,12 @@ def _submit_maintenance_job(job_id):
 def _run_maintenance_operation(job_id):
     """Выполняет операцию над таблицей в фоне и обновляет состояние задачи."""
     close_old_connections()
+    # Подключение читается до захвата задачи: его правка отменяет очередь, поэтому захваченная задача не уйдёт на новый адрес.
+    job = MaintenanceJob.objects.select_related("connection", "user").filter(pk=job_id).first()
     claimed = MaintenanceJob.objects.filter(pk=job_id, status="queued").update(status="running", message="Операция выполняется", started=timezone.now())
-    if not claimed:
+    if not job or not claimed:
         close_old_connections()
         return
-    job = MaintenanceJob.objects.select_related("connection", "user").get(pk=job_id)
     schema_name = job.schema_name
     table_name = job.table_name
     operation = job.operation

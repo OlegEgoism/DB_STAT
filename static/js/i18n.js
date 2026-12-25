@@ -357,6 +357,7 @@
         'Ошибка запроса': 'Request error', 'Ошибка': 'Error', 'Успешно': 'Successful', 'Неизвестный пользователь': 'Unknown user',
         'Неизвестный тип действия': 'Unknown action type', 'Некорректный JSON': 'Invalid JSON', 'Подключение не выбрано': 'No connection selected',
         'Требуется вход в приложение': 'Sign-in required', 'Заполните все обязательные поля': 'Fill in all required fields',
+        'Порт должен быть целым числом от 1 до 65535': 'The port must be an integer from 1 to 65535',
         'Доступ разрешён только администратору': 'Administrator access is required',
         'Должен остаться хотя бы один размер страницы': 'At least one page size must remain',
         'Укажите корректный размер страницы': 'Enter a valid page size',

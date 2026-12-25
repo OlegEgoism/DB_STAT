@@ -396,6 +396,7 @@ def connections(request):
             return _connection_edit_permission_error()
         if _needs_new_password(connection, payload, port):
             return _new_password_required_response()
+        old_address = (connection.host, connection.port, connection.database)
         connection.name = str(payload["name"]).strip()
         connection.host = str(payload["host"]).strip()
         connection.port = port
@@ -405,6 +406,11 @@ def connections(request):
         try:
             with transaction.atomic():
                 connection.save()
+                if old_address != (connection.host, connection.port, connection.database):
+                    # Операции из очереди предназначались прежнему серверу, история и события — тоже о нём.
+                    cancel_queued_jobs(connection, "Адрес подключения изменён до начала операции: запустите её снова")
+                    connection.metric_samples.all().delete()
+                    connection.health_events.filter(resolved__isnull=True).update(resolved=timezone.now())
         except IntegrityError:
             return JsonResponse({"ok": False, "message": "Такое подключение уже есть: измените название, адрес, базу данных или пользователя"}, status=400)
         _write_audit("connection_update", _connection_audit_info("Изменение подключения", connection), db_user=_current_db_user(request))
@@ -414,7 +420,10 @@ def connections(request):
     existing_connection = DBConnection.objects.filter(**lookup).first()
     # Удаление стирает пароль и доступы. Подключение, отключённое в Django admin, их сохраняет и остаётся за создателем.
     was_deleted = bool(existing_connection and not existing_connection.is_active and not existing_connection.password and not existing_connection.dbuser_set.exists())
-    if existing_connection and not was_deleted and existing_connection.created_user_id is not None and (not db_user or existing_connection.created_user_id != db_user.pk):
+    # Подключение без создателя (его учётную запись удалили) достаётся только тому, у кого уже есть доступ: пароль в нём сохранён.
+    owner_id = existing_connection.created_user_id if existing_connection else None
+    is_own = db_user and (owner_id == db_user.pk or (owner_id is None and existing_connection and existing_connection.is_active and existing_connection.dbuser_set.filter(pk=db_user.pk).exists()))
+    if existing_connection and not was_deleted and not is_own:
         return _connection_edit_permission_error()
 
     if was_deleted:

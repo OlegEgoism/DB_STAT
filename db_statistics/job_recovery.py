@@ -26,9 +26,8 @@ def _finish_as_failed(model, job_id, status, message):
     return model.objects.filter(pk=job_id, status=status).update(status="failed", message=message, finished=timezone.now())
 
 
-def cancel_queued_jobs(connection):
-    """Отменяет ещё не начатые операции и отчёты удалённого подключения."""
-    message = "Подключение удалено до начала операции"
+def cancel_queued_jobs(connection, message="Подключение удалено до начала операции"):
+    """Отменяет ещё не начатые операции и отчёты подключения, которое удалили или направили на другой сервер."""
     for model in (MaintenanceJob, ReportJob):
         model.objects.filter(connection=connection, status="queued").update(status="failed", message=message, finished=timezone.now())
 
@@ -41,10 +40,12 @@ def recover_interrupted_jobs():
     Живую задачу не трогаем: её lock-файл занят (см. job_locks.py). Возвращает число операций и отчётов.
     """
     recovered = [0, 0]
-    for job in MaintenanceJob.objects.filter(status="running").only("pk", "operation", "created"):
+    for job in MaintenanceJob.objects.filter(status="running").select_related("connection"):
         if job_owner_alive(job.pk):
             continue
-        if job.operation == "vacuum_full" or job.created < timezone.now() - MAINTENANCE_START_LIMIT:
+        # После правки подключение может вести на другой сервер, где таблица с тем же именем — чужая.
+        is_connection_changed = job.connection.updated > (job.started or job.created)
+        if job.operation == "vacuum_full" or is_connection_changed or job.created < timezone.now() - MAINTENANCE_START_LIMIT:
             _finish_as_failed(MaintenanceJob, job.pk, "running", INTERRUPTED_MESSAGE)
         else:
             recovered[0] += MaintenanceJob.objects.filter(pk=job.pk, status="running").update(status="queued", message="Операция восстановлена после перезапуска", started=None)
