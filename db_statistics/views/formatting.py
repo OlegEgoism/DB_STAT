@@ -30,7 +30,12 @@ def _parse_pg_size_to_bytes(value, default_unit="B"):
 
 def _format_duration(value):
     """Форматирует интервал времени (timedelta) для отображения"""
-    return str(value).split(".")[0] if value else "—"
+    if value is None:
+        return "—"
+    # Часы серверов могут немного расходиться: отрицательной длительности не бывает.
+    seconds = max(int(value.total_seconds()), 0)
+    days, clock = seconds // 86400, f"{seconds % 86400 // 3600}:{seconds % 3600 // 60:02}:{seconds % 60:02}"
+    return f"{days} д {clock}" if days else clock
 
 
 def _duration_seconds(value):

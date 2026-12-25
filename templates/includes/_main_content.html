@@ -87,7 +87,7 @@
                     <div id="backgroundJobsList" class="background-jobs-list" data-i18n-skip>Нет фоновых операций</div>
                 </div>
             </div>
-            <div class="session-countdown" id="sessionCountdown" data-expires-at="{{ session_expires_at_ms }}" aria-live="polite">
+            <div class="session-countdown" id="sessionCountdown" data-remaining-seconds="{{ session_remaining_seconds }}" role="timer" aria-live="off">
                 <i class="far fa-clock" aria-hidden="true"></i>
                 <span>До завершения сессии</span>
                 <strong id="sessionCountdownValue">--:--:--</strong>
@@ -103,7 +103,7 @@
                         </div>
                         <div class="connection-info-tooltip-row">
                             <span>Почта</span>
-                            <strong>{{ db_user.email }}</strong>
+                            <strong data-i18n-skip>{{ db_user.email }}</strong>
                         </div>
                         <div class="connection-info-tooltip-row">
                             <span>Роль</span>

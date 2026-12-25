@@ -41,6 +41,14 @@
     --audit-action-session-terminate-color: #0f766e;
     --audit-action-vacuum-color: #047857;
     --audit-action-vacuum-full-color: #b91c1c;
+    --audit-action-analyze-color: #15803d;
+    --audit-action-explain-analyze-color: #0369a1;
+
+    /* Текст поверх светлой плашки того же цвета: акцентные цвета там не читаются. */
+    --text-success: #166534;
+    --text-danger: #b91c1c;
+    --text-warning: #92400e;
+    --text-info: #0e7490;
 
     --glow-blue: rgba(79, 140, 255, 0.12);
     --glow-purple: rgba(139, 92, 246, 0.12);
@@ -187,6 +195,25 @@ html[data-theme="dark"] {
     --text-muted: #91a0b5;
     --accent-blue: #70a2ff;
     --accent-purple: #a78bfa;
+    --text-success: var(--accent-green);
+    --text-danger: #f87171;
+    --text-warning: var(--accent-yellow);
+    --text-info: var(--accent-cyan);
+    --audit-action-login-color: #86efac;
+    --audit-action-logout-color: #cbd5e1;
+    --audit-action-connection-create-color: #93c5fd;
+    --audit-action-connection-update-color: #fcd34d;
+    --audit-action-connection-delete-color: #fca5a5;
+    --audit-action-connection-test-color: #7dd3fc;
+    --audit-action-sidebar-settings-color: #c4b5fd;
+    --audit-action-favorite-add-color: #f9a8d4;
+    --audit-action-favorite-remove-color: #f0abfc;
+    --audit-action-query-terminate-color: #fdba74;
+    --audit-action-session-terminate-color: #5eead4;
+    --audit-action-vacuum-color: #6ee7b7;
+    --audit-action-vacuum-full-color: #fca5a5;
+    --audit-action-analyze-color: #86efac;
+    --audit-action-explain-analyze-color: #7dd3fc;
     --glow-blue: rgba(112, 162, 255, 0.18);
     --glow-purple: rgba(167, 139, 250, 0.16);
     --shadow-card: 0 2px 14px rgba(0, 0, 0, 0.24);
@@ -589,22 +616,22 @@ body {
 
 .badge-soft-success {
     background: rgba(34, 197, 94, 0.12);
-    color: var(--accent-green);
+    color: var(--text-success);
 }
 
 .badge-soft-danger {
     background: rgba(239, 68, 68, 0.12);
-    color: var(--accent-red);
+    color: var(--text-danger);
 }
 
 .badge-soft-warning {
     background: rgba(245, 158, 11, 0.12);
-    color: var(--accent-yellow);
+    color: var(--text-warning);
 }
 
 .badge-soft-info {
     background: rgba(6, 182, 212, 0.12);
-    color: var(--accent-cyan);
+    color: var(--text-info);
 }
 
 /* ========== MAIN CONTENT ========== */
@@ -776,10 +803,15 @@ body {
     font-size: 13px;
     font-weight: 500;
     color: var(--text-primary);
-    outline: none;
     font-family: 'Inter', sans-serif;
     cursor: pointer;
     text-align: left;
+}
+
+.connection-select__toggle:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
 }
 
 .connection-select__value,
@@ -829,7 +861,9 @@ body {
     border: 1px solid var(--accent-blue);
     border-radius: var(--radius-sm);
     box-shadow: var(--shadow-card-hover);
-    overflow: hidden;
+    max-height: min(420px, calc(100vh - 140px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     z-index: 1041;
 }
 
@@ -1535,6 +1569,7 @@ body {
 }
 
 .groups-members-bar {
+    display: block;
     height: 100%;
     background: linear-gradient(90deg, var(--accent-blue), var(--accent-purple));
     border-radius: inherit;
@@ -1925,15 +1960,15 @@ body {
 .favorite-btn:disabled { opacity: 0.55; cursor: wait; }
 
 .table .text-success {
-    color: var(--accent-green) !important;
+    color: var(--text-success) !important;
 }
 
 .table .text-danger {
-    color: var(--accent-red) !important;
+    color: var(--text-danger) !important;
 }
 
 .table .text-warning {
-    color: var(--accent-yellow) !important;
+    color: var(--text-warning) !important;
 }
 
 
@@ -1949,27 +1984,27 @@ body {
 
 .status-badge.up {
     background: rgba(34, 197, 94, 0.12);
-    color: var(--accent-green);
+    color: var(--text-success);
 }
 
 .status-badge.down {
     background: rgba(239, 68, 68, 0.12);
-    color: var(--accent-red);
+    color: var(--text-danger);
 }
 
 .status-badge.sync {
     background: rgba(6, 182, 212, 0.12);
-    color: var(--accent-cyan);
+    color: var(--text-info);
 }
 
 .status-badge.unsync {
     background: rgba(245, 158, 11, 0.12);
-    color: var(--accent-yellow);
+    color: var(--text-warning);
 }
 
 .status-badge.warning {
     background: rgba(245, 158, 11, 0.12);
-    color: var(--accent-yellow);
+    color: var(--text-warning);
 }
 
 .status-badge.info {
@@ -2436,10 +2471,14 @@ body {
 @media (max-width: 992px) {
     .sidebar {
         transform: translateX(-100%);
+        /* Закрытое меню недоступно и с клавиатуры. */
+        visibility: hidden;
+        transition: transform 0.3s ease, visibility 0.3s;
         width: 280px;
     }
 
     .sidebar.open {
+        visibility: visible;
         transform: translateX(0);
     }
 
@@ -2633,6 +2672,11 @@ body {
     border-radius: 12px;
     background: var(--surface-raised);
     color: var(--text-muted);
+}
+
+.search-box:focus-within {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 0 3px var(--glow-blue);
 }
 
 .search-box input {
@@ -2896,13 +2940,13 @@ body {
 .audit-action-badge--analyze {
     background: rgba(34, 197, 94, 0.13);
     border-color: rgba(34, 197, 94, 0.28);
-    color: #15803d;
+    color: var(--audit-action-analyze-color);
 }
 
 .audit-action-badge--explain-analyze {
     background: rgba(14, 165, 233, 0.13);
     border-color: rgba(14, 165, 233, 0.28);
-    color: #0369a1;
+    color: var(--audit-action-explain-analyze-color);
 }
 
 .filter-select-box select option.audit-action-filter-option--login,
@@ -4367,4 +4411,60 @@ html[data-theme="dark"] .btn-outline-warning { --bs-btn-color: #f3c04b; --bs-btn
 .health-chart-canvas {
     position: relative;
     height: 180px;
+}
+
+.connection-info-tooltip.is-shifted::before {
+    display: none;
+}
+
+/* Одиннадцать столбцов в узком окне: карточка шире страницы, и вбок прокручивается страница (так заголовок таблицы остаётся закреплённым). */
+@media (min-width: 769px) and (max-width: 1300px) {
+    :is(#page-sessions, #page-locks, #page-transactions) .glass-card:has(.table-responsive) {
+        min-width: 1150px;
+    }
+
+    #page-queries .glass-card:has(.table-responsive) {
+        min-width: 1000px;
+    }
+}
+
+@media (max-width: 576px) {
+    .refresh-interval-control {
+        flex-wrap: wrap;
+        width: 100%;
+    }
+
+    .toast-container {
+        left: 12px;
+        right: 12px;
+        width: auto;
+    }
+
+    .toast {
+        min-width: 0;
+        width: 100%;
+    }
+}
+
+/* Телефон боком и масштаб 200 %: шапка прокручивается вместе со страницей, иначе для данных почти не остаётся места. */
+@media (max-height: 500px) {
+    .main-content {
+        overflow-y: auto;
+        padding-top: 0;
+    }
+
+    .topbar {
+        padding-top: 16px;
+    }
+
+    .page.active {
+        flex: none;
+        overflow: visible;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bg-effects .orb {
+        animation: none;
+    }
 }

@@ -1,7 +1,7 @@
-{% load static i18n versioned_static %}
-{% get_current_language as LANGUAGE_CODE %}
+{% load static i18n tz versioned_static %}
+{% get_current_language as LANGUAGE_CODE %}{% get_current_timezone as TIME_ZONE %}
 <!DOCTYPE html>
-<html lang="{{ LANGUAGE_CODE|default:'ru' }}" data-theme="default">
+<html lang="{{ LANGUAGE_CODE|default:'ru' }}" data-theme="default" data-time-zone="{{ TIME_ZONE }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">

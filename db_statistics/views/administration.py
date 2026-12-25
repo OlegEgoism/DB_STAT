@@ -17,7 +17,7 @@ from db_statistics.views.formatting import _format_bytes, _format_local_datetime
 from db_statistics.views.helpers import _read_json_body
 from db_statistics.views.maintenance import _serialize_maintenance_job, _submit_maintenance_job
 from db_statistics.views.pagination import _escape_like_pattern, _favorite_filter, _list_query_params, _multi_column_search_filter
-from db_statistics.views.pool import _fetch_db_row, _fetch_db_rows, _query_or_error
+from db_statistics.views.pool import _fetch_db_resultsets, _fetch_db_row, _fetch_db_rows, _query_or_error
 from db_statistics.views.reports import _ensure_report_job_table, _serialize_report_job
 
 ACTIVE_STATUSES = ("queued", "running")
@@ -294,9 +294,15 @@ def _database_roles_list(request, *, can_login):
 
     roles_query = administration_sql.roles_sql(direction=direction, sort_column=sort_column, where_sql=where_sql)
 
-    rows, error_response = _query_or_error(f"Не удалось получить список {role_type_message}", lambda: _fetch_db_rows(db_connection, roles_query, [*params, page_size, offset]))
+    queries = [(roles_query, [*params, page_size, offset])]
+    if not can_login:
+        # Диаграмма показывает самые большие группы всего списка, а не открытой страницы.
+        queries.append((administration_sql.roles_sql(direction="DESC", sort_column="member_count", where_sql=where_sql), [*params, 8, 0]))
+    results, error_response = _query_or_error(f"Не удалось получить список {role_type_message}", lambda: _fetch_db_resultsets(db_connection, *queries))
     if error_response:
         return error_response
+    rows = results[0]
+    largest = [{"name": row[0], "member_count": int(row[8] or 0)} for row in results[1]] if not can_login else []
 
     roles = [
         {
@@ -314,4 +320,4 @@ def _database_roles_list(request, *, can_login):
     ]
     total_count = int(rows[0][9]) if rows else 0
     summary = {"total_count": total_count, "superuser_count": int(rows[0][10]) if rows else 0, "createdb_count": int(rows[0][11]) if rows else 0, "replication_count": int(rows[0][12]) if rows else 0, "privileged_count": int(rows[0][13]) if rows else 0}
-    return JsonResponse({"ok": True, "roles": roles, "page": page, "page_size": page_size, "total_count": total_count, "summary": summary})
+    return JsonResponse({"ok": True, "roles": roles, "page": page, "page_size": page_size, "total_count": total_count, "summary": summary, "largest": largest})

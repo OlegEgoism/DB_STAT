@@ -16,7 +16,7 @@ from db_statistics.auth_backends import begin_login_attempt, clear_login_failure
 from db_statistics.cleanup import cleanup_if_due
 from db_statistics.job_recovery import cancel_queued_jobs
 from db_statistics.models import DBAudit, DBConnection, DBFavorite, DBPaginationSettings, DBUser
-from db_statistics.views.audit import _audit_action_label, _audit_username, _connection_audit_info, _favorite_audit_info, _write_audit
+from db_statistics.views.audit import AUDIT_ACTION_LABELS_EN, _audit_action_label, _audit_username, _connection_audit_info, _favorite_audit_info, _write_audit
 from db_statistics.views.auth import (
     _available_connections,
     _can_manage_connections,
@@ -52,6 +52,10 @@ def healthz(request):
     return JsonResponse({"status": "ok"})
 
 
+def _session_remaining_seconds(request):
+    return max(int(request.session.get(settings.SESSION_EXPIRES_AT_KEY, 0) - timezone.now().timestamp()), 0)
+
+
 @ensure_csrf_cookie
 def home(request):
     """Главная страница мониторинга БД"""
@@ -68,7 +72,7 @@ def home(request):
             "db_user_payload": _user_payload(db_user),
             "user_can_manage_connections": db_user.role == settings.ADMIN_ROLE,
             "pagination_config": {"default": pagination_default_page_size, "options": pagination_page_sizes},
-            "session_expires_at_ms": request.session.get(settings.SESSION_EXPIRES_AT_KEY, 0) * 1000,
+            "session_remaining_seconds": _session_remaining_seconds(request),
         },
     )
 
@@ -246,13 +250,15 @@ def favorites(request):
     valid_types = {value for value, _label in DBFavorite.OBJECT_TYPES}
     if object_type not in valid_types or not object_key.strip() or len(object_key) > 512:
         return JsonResponse({"ok": False, "message": "Некорректный объект избранного"}, status=400)
-    favorite, created = DBFavorite.objects.get_or_create(user=db_user, connection=connection, object_type=object_type, object_key=object_key)
-    if not created:
-        favorite.delete()
-        _write_audit("favorite_remove", _favorite_audit_info("Объект удалён из избранных объектов", connection, object_type, object_key), db_user=db_user)
-    else:
-        _write_audit("favorite_add", _favorite_audit_info("Объект добавлен в избранные объекты", connection, object_type, object_key), db_user=db_user)
-    return JsonResponse({"ok": True, "is_favorite": created, "object_type": object_type, "object_key": object_key})
+    item = {"user": db_user, "connection": connection, "object_type": object_type, "object_key": object_key}
+    is_favorite = payload.get("is_favorite")
+    if not isinstance(is_favorite, bool):
+        is_favorite = not DBFavorite.objects.filter(**item).exists()
+    is_changed = DBFavorite.objects.get_or_create(**item)[1] if is_favorite else bool(DBFavorite.objects.filter(**item).delete()[0])
+    if is_changed:
+        action_type, action = ("favorite_add", "Объект добавлен в избранные объекты") if is_favorite else ("favorite_remove", "Объект удалён из избранных объектов")
+        _write_audit(action_type, _favorite_audit_info(action, connection, object_type, object_key), db_user=db_user)
+    return JsonResponse({"ok": True, "is_favorite": is_favorite, "object_type": object_type, "object_key": object_key})
 
 
 @require_http_methods(["POST"])
@@ -338,13 +344,14 @@ def audit_events(request):
     offset = (page - 1) * page_size
     order_by = sort
     if sort == "action_type":
-        action_label_order = Case(*[When(action_type=value, then=Value(label)) for value, label in DBAudit.ACTION_TYPES], default=F("action_type"), output_field=CharField())
+        labels = AUDIT_ACTION_LABELS_EN if translation.get_language() == "en" else dict(DBAudit.ACTION_TYPES)
+        action_label_order = Case(*[When(action_type=value, then=Value(label)) for value, label in labels.items()], default=F("action_type"), output_field=CharField())
         audit_queryset = audit_queryset.annotate(action_label_order=action_label_order)
         order_by = "action_label_order"
     audit_queryset = audit_queryset.order_by(f"-{order_by}" if direction == "desc" else order_by, "-id")
     total_count = audit_queryset.count()
     events = [
-        {"id": audit.pk, "username": audit.username, "action_type": audit.action_type, "action_label": _audit_action_label(audit.action_type), "info": audit.info, "created": timezone.localtime(audit.created).strftime("%d.%m.%Y %H:%M:%S")}
+        {"id": audit.pk, "username": audit.username, "action_type": audit.action_type, "action_label": _audit_action_label(audit.action_type), "info": audit.info, "created": timezone.localtime(audit.created).strftime("%Y-%m-%d %H:%M:%S")}
         for audit in audit_queryset[offset : offset + page_size]
     ]
     return JsonResponse({"ok": True, "events": events, "actions": available_actions, "users": available_users, "page": page, "page_size": page_size, "total_count": total_count, "sort": sort, "direction": direction})
@@ -368,7 +375,7 @@ def connections(request):
     """Возвращает список или сохраняет подключение к базе данных."""
     if request.method == "GET":
         items = _available_connections(request).order_by("name", "host")
-        return JsonResponse({"connections": [_connection_to_dict(item) for item in items]})
+        return JsonResponse({"connections": [_connection_to_dict(item) for item in items], "session_remaining_seconds": _session_remaining_seconds(request)})
 
     if not _can_manage_connections(request):
         return _connection_permission_error()

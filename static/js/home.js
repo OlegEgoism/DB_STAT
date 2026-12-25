@@ -2,6 +2,70 @@
     const paginationConfig = paginationConfigElement ? JSON.parse(paginationConfigElement.textContent) : {};
     const paginationPageSizeOptions = (paginationConfig.options || []).map(Number).filter(size => Number.isInteger(size) && size > 0).slice(0, 5);
     if (!paginationPageSizeOptions.length) paginationPageSizeOptions.push(10, 20, 50);
+    // Числа — по языку интерфейса, а не браузера. Даты — как их пишет сервер (ГГГГ-ММ-ДД) и в его часовом поясе.
+    const interfaceNumberFormat = new Intl.NumberFormat(window.DBStatI18n?.language === 'en' ? 'en-US' : 'ru-RU');
+    const interfaceDateFormat = (() => {
+        const options = {dateStyle: 'short', timeStyle: 'medium'};
+        try {
+            return new Intl.DateTimeFormat('sv-SE', {...options, timeZone: document.documentElement.dataset.timeZone || undefined});
+        } catch (error) {
+            return new Intl.DateTimeFormat('sv-SE', options); // браузер не знает такого пояса
+        }
+    })();
+
+    function formatDateTime(value) {
+        const date = value ? new Date(value) : null;
+        return date && !Number.isNaN(date.getTime()) ? interfaceDateFormat.format(date) : '—';
+    }
+
+    // Русские формы слова по числу: [1, 2–4] к форме для 5; вторая — родительный падеж для «N из M».
+    const COUNT_FORMS = {
+        'активных запросов': ['активный запрос', 'активных запроса'],
+        'блокировок': ['блокировка', 'блокировки'],
+        'записей': ['запись', 'записи'],
+        'метрик': ['метрика', 'метрики'],
+        'объектов': ['объект', 'объекта'],
+        'параметров': ['параметр', 'параметра'],
+        'показателей': ['показатель', 'показателя'],
+        'расширений': ['расширение', 'расширения'],
+        'сегментов': ['сегмент', 'сегмента'],
+        'сессий': ['сессия', 'сессии'],
+        'таблиц': ['таблица', 'таблицы'],
+        'транзакций': ['транзакция', 'транзакции'],
+        'временных таблиц': [null, null, 'временной таблицы'],
+        'групп': [null, null, 'группы'],
+        'индексов': [null, null, 'индекса'],
+        'запросов': [null, null, 'запроса'],
+        'партиций': [null, null, 'партиции'],
+        'пользователей': [null, null, 'пользователя'],
+        'представлений': [null, null, 'представления'],
+        'схем': [null, null, 'схемы'],
+        'функций': [null, null, 'функции'],
+        'TOAST-таблиц': [null, null, 'TOAST-таблицы']
+    };
+    const russianPlural = new Intl.PluralRules('ru');
+
+    function countText(count, noun) {
+        const [one, few] = COUNT_FORMS[noun];
+        return `${count} ${{one, few}[russianPlural.select(count)] || noun}`;
+    }
+
+    function shownOfTotal(shown, total, noun) {
+        const [, few, genitive = few] = COUNT_FORMS[noun];
+        return `${shown} из ${total} ${russianPlural.select(total) === 'one' ? genitive : noun}`;
+    }
+
+    // Размеры приходят от PostgreSQL («48 kB») и от сервера приложения («48.00 КБ»): единицы показываются одинаково.
+    const SIZE_UNITS = [['bytes', 'Б', 'B'], ['kB', 'КБ', 'KB'], ['MB', 'МБ', 'MB'], ['GB', 'ГБ', 'GB'], ['TB', 'ТБ', 'TB'], ['PB', 'ПБ', 'PB']];
+
+    function localizeSize(text) {
+        const isEnglish = window.DBStatI18n?.language === 'en';
+        return String(text ?? '-').replace(/ (\S+)$/, (match, unit) => {
+            const names = SIZE_UNITS.find(item => item.includes(unit));
+            return names ? ` ${names[isEnglish ? 2 : 1]}` : match;
+        });
+    }
+
     const defaultPaginationPageSize = paginationPageSizeOptions.includes(Number(paginationConfig.default)) ? Number(paginationConfig.default) : paginationPageSizeOptions[0];
 
     // ============================
@@ -106,13 +170,19 @@
             state.totalCount = Number(data.total_count) || 0;
             state.page = Number(data.page) || 1;
             state.pageSize = Number(data.page_size) || defaultPaginationPageSize;
+            const totalPages = Math.max(Math.ceil(state.totalCount / state.pageSize), 1);
+            if (state.page > totalPages) {
+                // Список стал короче или выбран другой сервер: такой страницы больше нет, загружается последняя.
+                state.page = totalPages;
+                this.hasPendingRefresh = true;
+                return;
+            }
             this.updateSortIndicators();
             config.renderSummary?.(data);
             const items = data[config.itemsKey] || [];
-            const totalPages = Math.max(Math.ceil(state.totalCount / state.pageSize), 1);
             const count = this.element('count');
             const info = this.element('info');
-            if (count) count.textContent = config.formatCount ? config.formatCount(items) : `${items.length} из ${state.totalCount} ${config.countLabel}`;
+            if (count) count.textContent = config.formatCount ? config.formatCount(items) : shownOfTotal(items.length, state.totalCount, config.countLabel);
             if (info) info.textContent = `Страница ${state.page} из ${totalPages}`;
             tbody.innerHTML = items.length
                 ? items.map(item => config.renderRow(item)).join('')
@@ -275,7 +345,7 @@
                 <td>${escapeHtml(table.schema_name || '-')}</td>
                 <td><strong>${escapeHtml(table.table_name || '-')}</strong></td>
                 <td>${escapeHtml(table.table_owner || '-')}</td>
-                <td>${escapeHtml(table.table_size || '-')}</td>
+                <td>${escapeHtml(localizeSize(table.table_size || '-'))}</td>
                 <td class="backend-terminate-actions">
                     ${canRunDestructiveActions() ? `<button type="button" class="btn btn-sm btn-outline-danger temp-table-delete-btn" data-i18n data-temp-table-schema="${escapeHtml(table.schema_name)}" data-temp-table-name="${escapeHtml(table.table_name)}" title="Удалить временную таблицу ${escapeHtml(table.schema_name)}.${escapeHtml(table.table_name)}" aria-label="Удалить временную таблицу ${escapeHtml(table.schema_name)}.${escapeHtml(table.table_name)}"><i class="fas fa-trash"></i> Удалить</button>` : '—'}
                 </td>
@@ -390,15 +460,15 @@
                 <td>${escapeHtml(table.schema_name || '-')}</td>
                 <td><strong>${escapeHtml(table.table_name || '-')}</strong></td>
                 <td><code>${escapeHtml(table.toast_table_name || '-')}</code></td>
-                <td title="${escapeHtml(toastDetails)}">${escapeHtml(table.toast_total_size || '-')}</td>
-                <td>${escapeHtml(table.heap_size || '-')}</td>
+                <td title="${escapeHtml(toastDetails)}">${escapeHtml(localizeSize(table.toast_total_size || '-'))}</td>
+                <td>${escapeHtml(localizeSize(table.heap_size || '-'))}</td>
                 <td>${share.toFixed(1)}%${shareBadge}</td>
-                <td>${Number(table.dead_chunks || 0).toLocaleString()}</td>
+                <td>${formatRowCount(table.dead_chunks)}</td>
             </tr>`;
         },
         renderSummary(data) {
             const total = document.getElementById('toastTablesTotalSize');
-            if (total) total.textContent = data && toastTablesState.totalCount ? `${translateInterfaceText('Всего')}: ${data.all_toast_size || '-'}` : '';
+            if (total) total.textContent = data && toastTablesState.totalCount ? `${translateInterfaceText('Всего')}: ${localizeSize(data.all_toast_size || '-')}` : '';
         }
     });
     const schemaSizesPager = new PagedTable({
@@ -420,7 +490,7 @@
                 <td><strong>${escapeHtml(schema.schema_name || '-')}</strong></td>
                 <td>${escapeHtml(schema.schema_owner || '-')}</td>
                 <td>${escapeHtml(schema.table_count ?? 0)}</td>
-                <td>${escapeHtml(schema.table_size || formatDatabaseSize(schema.size_bytes).value + ' ' + formatDatabaseSize(schema.size_bytes).unit)}</td>
+                <td>${escapeHtml(localizeSize(schema.table_size || '-'))}</td>
             </tr>
         `,
         renderSummary(data) {
@@ -434,7 +504,7 @@
         sortAttr: 'data-table-sort',
         colspan: 8,
         itemsKey: 'tables',
-        formatCount: items => `${items.length} из ${tableSizesState.totalCount} ${tableSizesState.partitionsOf ? 'партиций' : 'таблиц'}`,
+        formatCount: items => shownOfTotal(items.length, tableSizesState.totalCount, tableSizesState.partitionsOf ? 'партиций' : 'таблиц'),
         extraParams: () => (tableSizesState.partitionsOf ? {partitions_schema: tableSizesState.partitionsOf.schemaName, partitions_table: tableSizesState.partitionsOf.tableName} : {}),
         emptyMessage: 'Таблицы не найдены',
         loadingMessage: 'Загрузка размеров таблиц...',
@@ -447,8 +517,8 @@
                 <td>${escapeHtml(table.schema_name || '-')}</td>
                 <td><strong>${escapeHtml(table.table_name || '-')}</strong>${table.partition_count ? ` <button type="button" class="favorite-object-link table-partitions-link" data-i18n data-partitions-schema="${escapeHtml(table.schema_name)}" data-partitions-table="${escapeHtml(table.table_name)}" title="Показать партиции">Партиций: ${formatRowCount(table.partition_count)}</button>` : ''}</td>
                 <td>${escapeHtml(table.table_owner || '-')}</td>
-                <td>${escapeHtml(table.table_size || '-')}${lockedSizeBadge(table.is_locked)}</td>
-                <td>${escapeHtml(table.index_size || '-')}</td>
+                <td>${escapeHtml(localizeSize(table.table_size || '-'))}${lockedSizeBadge(table.is_locked)}</td>
+                <td>${escapeHtml(localizeSize(table.index_size || '-'))}</td>
                 <td>${formatRowCount(table.index_count)}</td>
                 <td>${formatRowEstimate(table.row_count, table.is_row_count_partial)}</td>
             </tr>
@@ -478,8 +548,8 @@
                 <td><strong>${escapeHtml(view.view_name || '-')}</strong></td>
                 <td>${escapeHtml(view.view_owner || '-')}</td>
                 <td data-i18n>${escapeHtml(view.view_type || '-')}</td>
-                <td>${escapeHtml(view.view_size || '-')}${lockedSizeBadge(view.is_locked)}</td>
-                <td>${escapeHtml(view.index_size || '-')}</td>
+                <td>${escapeHtml(localizeSize(view.view_size || '-'))}${lockedSizeBadge(view.is_locked)}</td>
+                <td>${escapeHtml(localizeSize(view.index_size || '-'))}</td>
                 <td>${view.view_type === 'Обычное' ? '—' : formatRowEstimate(view.row_count)}</td>
             </tr>
         `,
@@ -534,7 +604,7 @@
         sortAttr: 'data-groups-sort',
         colspan: 10,
         itemsKey: 'roles',
-        formatCount: items => `${items.length} записей`,
+        countLabel: 'групп',
         emptyMessage: 'Группы не найдены',
         loadingMessage: 'Загрузка групп...',
         notConnectedMessage: 'Выберите сохранённое подключение для загрузки групп',
@@ -542,7 +612,7 @@
         defaultDirection: sort => (['connection_limit', 'valid_until', 'member_count'].includes(sort) ? 'desc' : 'asc'),
         renderRow: role => renderRoleRow(role, true),
         renderSummary(data) {
-            if (data) updateGroupsPrivilegeCharts(data.roles || [], data.summary || null);
+            if (data) updateGroupsPrivilegeCharts(data.roles || [], data.summary || null, data.largest);
             else updateGroupsPrivilegeCharts([]);
         }
     });
@@ -827,7 +897,14 @@
         }
     }
 
+    // Пока список не получен, пустая звезда не значит, что объекта нет в избранном: страница сообщает о загрузке или ошибке.
+    let favoritesMessage = 'Загрузка данных...';
+    let favoritesRequestId = 0;
+    let favoritesVersion = 0;
+
     function loadFavorites(connectionId = activeConnectionId) {
+        const requestId = ++favoritesRequestId;
+        const version = favoritesVersion;
         favoritesState.page = 1;
         if (!connectionId) {
             favoriteItems = [];
@@ -836,12 +913,22 @@
             return Promise.resolve();
         }
         return apiFetch(`${favoritesApiUrl}?id=${encodeURIComponent(connectionId)}`)
-            .then(response => response.ok ? response.json() : Promise.reject(new Error('Не удалось загрузить избранное')))
+            .then(response => parseApiResponse(response, 'Не удалось загрузить избранное'))
             .then(data => {
-                if (String(connectionId) !== String(activeConnectionId)) return;
+                if (requestId !== favoritesRequestId) return undefined;
+                // Пока шёл ответ, звезду переключили: список уже устарел.
+                if (version !== favoritesVersion) return loadFavorites(connectionId);
+                favoritesMessage = '';
                 favoriteItems = data.favorites || [];
                 favoriteKeys = new Set(favoriteItems.map(item => favoriteId(item.object_type, item.object_key)));
                 updateFavoriteButtons();
+                renderFavoritesPage();
+                return undefined;
+            })
+            .catch(error => {
+                if (requestId !== favoritesRequestId) return;
+                console.warn('Не удалось загрузить избранное:', error);
+                favoritesMessage = error.message;
                 renderFavoritesPage();
             });
     }
@@ -852,7 +939,7 @@
         favoritesState.totalCount = favoriteItems.length;
         const totalPages = Math.max(Math.ceil(favoritesState.totalCount / favoritesState.pageSize), 1);
         favoritesState.page = Math.min(favoritesState.page, totalPages);
-        if (count) count.textContent = activeConnectionId ? `${favoriteItems.length} объектов` : 'Нет данных';
+        if (count) count.textContent = activeConnectionId && !favoritesMessage ? countText(favoriteItems.length, 'объектов') : 'Нет данных';
         const paginationInfo = document.getElementById('favoritesPaginationInfo');
         if (paginationInfo) paginationInfo.textContent = `Страница ${favoritesState.page} из ${totalPages}`;
         const previousButton = document.getElementById('favoritesPrevPageBtn');
@@ -865,13 +952,13 @@
             return;
         }
         if (!favoriteItems.length) {
-            tbody.innerHTML = '<tr><td colspan="3" class="text-muted" data-i18n>Для выбранного подключения нет избранных объектов</td></tr>';
+            tbody.innerHTML = `<tr><td colspan="3" class="text-muted" data-i18n>${escapeHtml(favoritesMessage || 'Для выбранного подключения нет избранных объектов')}</td></tr>`;
             return;
         }
         const typeLabels = {schema: 'Схема', table: 'Таблица', view: 'Представление', function: 'Функция', user: 'Пользователь', group: 'Группа'};
         const sortedItems = [...favoriteItems].sort((first, second) => {
             const value = item => favoritesSortState.column === 'type'
-                ? (typeLabels[item.object_type] || item.object_type)
+                ? translateInterfaceText(typeLabels[item.object_type] || item.object_type)
                 : String(item.object_key || '').split('\u001f').join('.');
             const comparison = String(value(first)).localeCompare(String(value(second)), 'ru', {numeric: true, sensitivity: 'base'});
             if (comparison !== 0) return favoritesSortState.direction === 'asc' ? comparison : -comparison;
@@ -908,6 +995,14 @@
         };
         const target = targets[objectType];
         if (!target) return;
+        if (!isKnownPage(target.page)) {
+            showToast('⚠️ Вкладка этого объекта скрыта в настройках бокового меню');
+            return;
+        }
+        if (objectType === 'view') {
+            viewsState.viewType = '';
+            setFilterSelectValue(document.getElementById('viewTypeFilter'), '');
+        }
         if (objectType === 'table') closeTablePartitions({refresh: false});
         const keyParts = String(objectKey || '').split('\u001f');
         const search = objectType === 'schema'
@@ -960,9 +1055,12 @@
             const objectType = button.dataset.favoriteType;
             const objectKey = button.dataset.favoriteKey;
             setFavoriteButtonsDisabled(objectType, objectKey, true);
-            connectionRequest(favoritesApiUrl, {id: connectionId, object_type: objectType, object_key: objectKey})
+            // Сервер получает желаемое состояние, а не «переключи»: звезда могла устареть из-за другой вкладки.
+            const isFavorite = !favoriteKeys.has(favoriteId(objectType, objectKey));
+            connectionRequest(favoritesApiUrl, {id: connectionId, object_type: objectType, object_key: objectKey, is_favorite: isFavorite})
                 .then(data => {
                     if (String(connectionId) !== String(activeConnectionId)) return;
+                    favoritesVersion += 1;
                     applyFavoriteChange(data);
                     refreshFavoriteFilteredTable(data.object_type);
                 })
@@ -981,6 +1079,36 @@
     // ============================
     // INIT
     // ============================
+    // Окна открываются из кода, поэтому Bootstrap не знает, куда вернуть фокус после закрытия.
+    function initModalFocus() {
+        let opener = null;
+        document.addEventListener('show.bs.modal', () => { opener = document.activeElement; });
+        document.addEventListener('hidden.bs.modal', () => setTimeout(() => {
+            if (document.body.classList.contains('modal-open')) return;
+            const canFocus = opener?.isConnected && !opener.disabled && opener !== document.body;
+            const target = canFocus ? opener : document.querySelector('.page.active');
+            if (!canFocus) target?.setAttribute('tabindex', '-1');
+            target?.focus({preventScroll: true});
+        }));
+    }
+
+    // Всплывающая панель сдвигается, если выходит за край рабочей области.
+    function keepInsideContent(popup) {
+        popup.style.translate = '';
+        const area = document.querySelector('.main-content').getBoundingClientRect();
+        const box = popup.getBoundingClientRect();
+        const shift = Math.max(area.left + 12 - box.left, 0) || Math.min(area.right - 12 - box.right, 0);
+        popup.style.translate = shift ? `${shift}px` : '';
+        popup.classList.toggle('is-shifted', Boolean(shift));
+    }
+
+    function initUserTooltip() {
+        const summary = document.querySelector('.current-db-user');
+        const tooltip = document.getElementById('currentDbUserTooltip');
+        if (!summary || !tooltip) return;
+        ['mouseenter', 'focusin'].forEach(name => summary.addEventListener(name, () => keepInsideContent(tooltip)));
+    }
+
     function initFilterSelects() {
         const closeAll = except => {
             document.querySelectorAll('.filter-select-box.is-open').forEach(box => {
@@ -994,6 +1122,8 @@
             if (select.dataset.customized === 'true') return;
             select.dataset.customized = 'true';
             select.classList.add('visually-hidden');
+            select.tabIndex = -1;
+            select.setAttribute('aria-hidden', 'true');
 
             const custom = document.createElement('div');
             custom.className = 'filter-select';
@@ -1002,7 +1132,7 @@
             toggle.className = 'filter-select__toggle';
             toggle.setAttribute('aria-haspopup', 'listbox');
             toggle.setAttribute('aria-expanded', 'false');
-            toggle.setAttribute('aria-label', select.getAttribute('aria-label') || translateInterfaceText('Фильтр'));
+            const label = translateInterfaceText(select.getAttribute('aria-label') || 'Фильтр').replace(/:\s*$/, '');
             const menu = document.createElement('div');
             menu.className = 'filter-select__menu';
             menu.setAttribute('role', 'listbox');
@@ -1012,6 +1142,7 @@
             const render = () => {
                 const options = Array.from(select.options);
                 const selectedIndex = Math.max(select.selectedIndex, 0);
+                toggle.setAttribute('aria-label', `${label}: ${options[selectedIndex]?.textContent || ''}`);
                 toggle.innerHTML = `<span>${escapeHtml(options[selectedIndex]?.textContent || '')}</span><i class="fas fa-chevron-down" aria-hidden="true"></i>`;
                 menu.innerHTML = '';
                 options.forEach((option, index) => {
@@ -1062,6 +1193,7 @@
             render();
         });
         document.addEventListener('click', () => closeAll());
+        document.addEventListener('keydown', event => { if (event.key === 'Escape') closeAll(); });
     }
 
     document.addEventListener('DOMContentLoaded', function () {
@@ -1110,6 +1242,9 @@
         initSidebarSettings();
         initLanguageSettings();
         initFilterSelects();
+        initModalFocus();
+        initUserTooltip();
+        initConnectionForm();
         initLogoutForm();
         initSessionCountdown();
         modalInstance = new bootstrap.Modal(document.getElementById('connectionModal'));
@@ -1119,7 +1254,10 @@
         document.getElementById('menuToggle').addEventListener('click', function () {
             document.body.classList.remove('sidebar-collapsed');
             updateSidebarLogoToggle(false);
-            document.getElementById('sidebar').classList.toggle('open');
+            setMobileMenuOpen(!document.getElementById('sidebar').classList.contains('open'));
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && document.getElementById('sidebar').classList.contains('open')) closeMobileMenuFromKeyboard();
         });
 
         // Close sidebar on outside click for mobile
@@ -1130,7 +1268,7 @@
                 if (sidebar.classList.contains('open') &&
                     !sidebar.contains(e.target) &&
                     !toggle.contains(e.target)) {
-                    sidebar.classList.remove('open');
+                    setMobileMenuOpen(false);
                 }
             }
         });
@@ -1201,6 +1339,16 @@
         toggle.setAttribute('title', isCollapsed ? 'Развернуть сайдбар' : 'Свернуть сайдбар');
     }
 
+    function setMobileMenuOpen(isOpen) {
+        document.getElementById('sidebar').classList.toggle('open', isOpen);
+        document.getElementById('menuToggle').setAttribute('aria-expanded', String(isOpen));
+    }
+
+    function closeMobileMenuFromKeyboard() {
+        setMobileMenuOpen(false);
+        document.getElementById('menuToggle').focus();
+    }
+
     function setSidebarCollapsed(isCollapsed, {persist = true} = {}) {
         if (window.innerWidth <= 992) {
             document.body.classList.remove('sidebar-collapsed');
@@ -1225,6 +1373,10 @@
         setSidebarCollapsed(initialCollapsed, {persist: false});
         if (toggle) {
             toggle.addEventListener('click', function () {
+                if (window.innerWidth <= 992) {
+                    closeMobileMenuFromKeyboard();
+                    return;
+                }
                 setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
             });
         }
@@ -1250,7 +1402,6 @@
         section.classList.toggle('collapsed', isCollapsed);
         toggle.setAttribute('aria-expanded', String(!isCollapsed));
         toggle.setAttribute('title', isCollapsed ? 'Развернуть раздел' : 'Свернуть раздел');
-        toggle.setAttribute('aria-label', isCollapsed ? 'Развернуть раздел' : 'Свернуть раздел');
 
         const icon = toggle.querySelector('i');
         if (icon) {
@@ -1526,19 +1677,11 @@
         pageSizeSelect.innerHTML = paginationPageSizeOptions.map(size => `<option value="${size}">${size}</option>`).join('');
         pageSizeSelect.value = String(pagination.pageSize);
         const statusLabels = {queued: 'В очереди', running: 'Формируется', completed: 'Готов', failed: 'Ошибка'};
-        const formatDateTime = value => {
-            const date = value ? new Date(value) : null;
-            return date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : '—';
-        };
-        const formatLocalDate = value => {
-            const date = value ? new Date(value) : null;
-            if (!date || Number.isNaN(date.getTime())) return '';
-            const pad = number => String(number).padStart(2, '0');
-            return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-        };
         // labelFor задан у служебных значений; названия подключений, баз и логины не переводятся.
         const setFilterOptions = (select, values, labelFor = null) => {
             const selected = select.value;
+            // Без новых значений список не пересоздаётся: открытое меню потеряло бы фокус.
+            if (select.options.length === values.length + 1 && values.every((value, index) => select.options[index + 1].value === value)) return;
             select.replaceChildren(new Option(translateInterfaceText('Все'), ''));
             values.forEach(value => select.add(new Option(labelFor ? translateInterfaceText(labelFor(value)) : value, value)));
             if (values.includes(selected)) select.value = selected;
@@ -1554,7 +1697,7 @@
         const render = () => {
             const multiplier = sortButton.dataset.direction === 'asc' ? 1 : -1;
             const filtered = reports.filter(report =>
-                (!filters.date.value || formatLocalDate(report.created) === filters.date.value)
+                (!filters.date.value || formatDateTime(report.created).slice(0, 10) === filters.date.value)
                 && (!filters.connection.value || report.connection_name === filters.connection.value)
                 && (!filters.database.value || report.database === filters.database.value)
                 && (!filters.user.value || report.username === filters.user.value)
@@ -1579,7 +1722,7 @@
                 const download = report.download_url
                     ? `<a class="btn btn-sm btn-outline-primary" data-i18n href="${escapeHtml(report.download_url)}"><i class="fas fa-download" aria-hidden="true"></i> Скачать</a>`
                     : '<span class="text-muted">—</span>';
-                const duration = report.duration_seconds == null ? '—' : `${Number(report.duration_seconds).toLocaleString()} с`;
+                const duration = report.duration_seconds == null ? '—' : `${interfaceNumberFormat.format(report.duration_seconds)} с`;
                 return `<tr>
                     <td data-label="Дата">${escapeHtml(formatDateTime(report.created))}</td>
                     <td data-label="Подключение">${escapeHtml(report.connection_name || '—')}</td>
@@ -1595,8 +1738,7 @@
         const load = async () => {
             try {
                 const response = await apiFetch(databasePdfReportApiUrl);
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok || data.ok === false) throw new Error(data.message || 'Не удалось загрузить PDF-отчёты');
+                const data = await parseApiResponse(response, 'Не удалось загрузить PDF-отчёты');
                 reports = data.reports || [];
                 updateFilterOptions();
                 render();
@@ -1801,36 +1943,32 @@
         });
     }
 
+    // Срок задан оставшимися секундами: часы компьютера могут расходиться с серверными.
     function initSessionCountdown() {
         const countdown = document.getElementById('sessionCountdown');
         const value = document.getElementById('sessionCountdownValue');
-        const expiresAt = Number(countdown?.dataset.expiresAt || 0);
-        if (!countdown || !value || !expiresAt) return;
+        if (!countdown?.dataset.remainingSeconds || !value) return;
 
-        let logoutStarted = false;
-        const finishSession = () => {
-            if (logoutStarted) return;
-            logoutStarted = true;
-            window.clearInterval(timerId);
-            countdown.classList.add('expired');
-            const logoutForm = document.getElementById('logoutForm');
-            if (logoutForm) {
-                logoutForm.requestSubmit();
-                return;
-            }
-            window.location.replace('/login/');
+        let expiresAt = Date.now() + Number(countdown.dataset.remainingSeconds) * 1000;
+        let isChecking = false;
+        // Решает сервер: в соседней вкладке могли войти заново, и тогда сессия ещё жива. Закончившуюся сессию apiFetch сам отправит на вход.
+        const checkSession = () => {
+            if (isChecking) return;
+            isChecking = true;
+            apiFetch(connectionApiUrl)
+                .then(response => parseApiResponse(response))
+                .then(data => { expiresAt = Date.now() + Math.max(Number(data.session_remaining_seconds) || 0, 5) * 1000; })
+                .catch(() => { expiresAt = Date.now() + 15000; })
+                .finally(() => { isChecking = false; });
         };
         const updateCountdown = () => {
             const remainingSeconds = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-            const hours = Math.floor(remainingSeconds / 3600);
-            const minutes = Math.floor((remainingSeconds % 3600) / 60);
-            const seconds = remainingSeconds % 60;
-            value.textContent = [hours, minutes, seconds].map(part => String(part).padStart(2, '0')).join(':');
-            if (remainingSeconds === 0) {
-                finishSession();
-            }
+            const parts = [Math.floor(remainingSeconds / 3600), Math.floor((remainingSeconds % 3600) / 60), remainingSeconds % 60];
+            value.textContent = parts.map(part => String(part).padStart(2, '0')).join(':');
+            countdown.classList.toggle('expired', remainingSeconds === 0);
+            if (remainingSeconds === 0) checkSession();
         };
-        const timerId = window.setInterval(updateCountdown, 1000);
+        window.setInterval(updateCountdown, 1000);
         updateCountdown();
     }
 
@@ -1893,6 +2031,7 @@
         const openMenu = () => {
             wrapper.classList.add('open');
             toggle.setAttribute('aria-expanded', 'true');
+            toggle.focus();
         };
 
         toggle.addEventListener('click', function () {
@@ -1917,10 +2056,11 @@
             }
         });
 
-        document.addEventListener('keydown', function (event) {
-            if (event.key === 'Escape') {
-                closeMenu();
-            }
+        wrapper.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape' || !wrapper.classList.contains('open')) return;
+            event.stopPropagation(); // иначе вместе со списком закрылось бы всё окно с введёнными данными
+            closeMenu();
+            toggle.focus();
         });
     }
 
@@ -1929,7 +2069,7 @@
     }
 
     function formatDatabaseSize(sizeBytes) {
-        const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+        const units = SIZE_UNITS.map(([, russian, english]) => (window.DBStatI18n?.language === 'en' ? english : russian));
         let value = Number(sizeBytes) || 0;
         let unitIndex = 0;
         while (value >= 1024 && unitIndex < units.length - 1) {
@@ -2034,11 +2174,11 @@
         const basicSettings = data.basic_settings || [];
         const activityStats = data.activity_stats || [];
         const installedExtensions = data.installed_extensions || [];
-        if (rolesCount) rolesCount.textContent = translateInterfaceText(`${roleCounts.length} показателя`);
-        if (connectionSlotsCount) connectionSlotsCount.textContent = translateInterfaceText(`${connectionSlots.length} показателя`);
-        if (basicSettingsCount) basicSettingsCount.textContent = translateInterfaceText(`${basicSettings.length} параметров`);
-        if (activityStatsCount) activityStatsCount.textContent = translateInterfaceText(`${activityStats.length} показателей`);
-        if (extensionsCount) extensionsCount.textContent = translateInterfaceText(`${installedExtensions.length} расширений`);
+        if (rolesCount) rolesCount.textContent = translateInterfaceText(countText(roleCounts.length, 'показателей'));
+        if (connectionSlotsCount) connectionSlotsCount.textContent = translateInterfaceText(countText(connectionSlots.length, 'показателей'));
+        if (basicSettingsCount) basicSettingsCount.textContent = translateInterfaceText(countText(basicSettings.length, 'параметров'));
+        if (activityStatsCount) activityStatsCount.textContent = translateInterfaceText(countText(activityStats.length, 'показателей'));
+        if (extensionsCount) extensionsCount.textContent = translateInterfaceText(countText(installedExtensions.length, 'расширений'));
         if (basicSettingsTbody) {
             if (!basicSettings.length) {
                 basicSettingsTbody.innerHTML = '<tr><td colspan="2" class="text-muted" data-i18n>Нет данных об основных данных БД</td></tr>';
@@ -2046,7 +2186,7 @@
                 basicSettingsTbody.innerHTML = basicSettings.map(item => `
                     <tr>
                         <td>${escapeHtml(translateInterfaceText(item.label))}</td>
-                        <td><strong>${escapeHtml(item.value ?? '—')}</strong></td>
+                        <td><strong>${escapeHtml(item.key === 'server_uptime' ? translateInterfaceText(item.value) : item.value ?? '—')}</strong></td>
                     </tr>
                 `).join('');
             }
@@ -2132,6 +2272,12 @@
     // ============================
     // ТЕКСТ ЗАПРОСА
     // ============================
+    // Длительность больше суток сервер отдаёт как «3 д 02:15:40».
+    function durationCell(value) {
+        const text = escapeHtml(translateInterfaceText(value));
+        return `<td title="${text}">${text}</td>`;
+    }
+
     function sqlCell(text) {
         if (!text || text === '—') return '<td>—</td>';
         return `<td class="sql-cell"><button type="button" class="sql-preview" data-sql-view title="${escapeHtml(translateInterfaceText('Показать запрос целиком'))}">${escapeHtml(text)}</button></td>`;
@@ -2208,7 +2354,7 @@
 
     function showLiveUpdateTime(pageId) {
         const label = document.querySelector(`#page-${pageId} .live-updated-at`);
-        if (label) label.textContent = `${translateInterfaceText('Обновлено в')} ${new Date().toLocaleTimeString()}`;
+        if (label) label.textContent = `${translateInterfaceText('Обновлено в')} ${formatDateTime(Date.now()).slice(11)}`;
     }
 
     // Интервал обновления запоминается: после обновления страницы наблюдение продолжается.
@@ -2330,8 +2476,8 @@
         const queries = sortActiveQueries(receivedQueries.filter(query => !terminatedActiveQueryKeys.has(backendTerminationKey(activeConnectionId, query.token))));
         updateActiveQueriesSortIndicators();
         if (count) count.textContent = activeQueriesState.username
-            ? `${queries.length} активных запросов для ${activeQueriesState.username}`
-            : `${queries.length} активных запросов`;
+            ? `${countText(queries.length, 'активных запросов')} для ${activeQueriesState.username}`
+            : countText(queries.length, 'активных запросов');
         if (!tbody) return;
         if (!queries.length) {
             tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 7 : 6}" class="text-muted" data-i18n>Активные запросы не найдены</td></tr>`;
@@ -2343,7 +2489,7 @@
                 <td>${escapeHtml(query.username)}</td>
                 <td>${escapeHtml(query.relation_name)}</td>
                 <td><span class="status-badge up">${escapeHtml(query.state)}</span></td>
-                <td>${escapeHtml(query.duration)}</td>
+                ${durationCell(query.duration)}
                 ${sqlCell(query.sql)}
                 ${canRunDestructiveActions() ? `<td class="backend-terminate-actions active-query-actions">
                     <button type="button" class="btn btn-sm btn-outline-warning" data-i18n data-sql-cell="5" data-active-query-cancel="${escapeHtml(query.pid)}" data-token="${escapeHtml(query.token)}" title="Отменить запрос PID ${escapeHtml(query.pid)}" aria-label="Отменить запрос PID ${escapeHtml(query.pid)}">Отменить запрос</button>
@@ -2408,6 +2554,9 @@
             const cancel = () => finish(false);
             confirmButton.addEventListener('click', confirm);
             modalElement.addEventListener('hidden.bs.modal', cancel);
+            // Пока окно появляется, Bootstrap не умеет его закрыть; заодно двойной щелчок не подтвердит опасное действие.
+            confirmButton.disabled = true;
+            modalElement.addEventListener('shown.bs.modal', () => { confirmButton.disabled = false; }, {once: true});
             modal.show();
         });
     }
@@ -2416,9 +2565,10 @@
     // и не отправляет второй запрос на завершение того же процесса. Если действие отменено, кнопка снова доступна.
     function requestBackendTermination(button, message, action, texts = TERMINATION_CONFIRMATION) {
         if (button.disabled) return;
-        button.disabled = true;
         const sql = button.closest('tr')?.cells[Number(button.dataset.sqlCell)]?.textContent.trim() || '';
-        confirmBackendTermination(message, texts, sql).then(confirmed => {
+        const confirmation = confirmBackendTermination(message, texts, sql);
+        button.disabled = true; // после открытия окна: оно запоминает кнопку, чтобы вернуть на неё фокус
+        confirmation.then(confirmed => {
             if (!confirmed) {
                 button.disabled = false;
                 return;
@@ -2581,8 +2731,8 @@
         const summary = data.summary || {};
         updateActiveSessionsSortIndicators();
         if (count) count.textContent = activeSessionsState.username
-            ? `${sessions.length} сессий для ${activeSessionsState.username}`
-            : `${sessions.length} сессий`;
+            ? `${countText(sessions.length, 'сессий')} для ${activeSessionsState.username}`
+            : countText(sessions.length, 'сессий');
         const values = {Total: summary.total, Active: summary.active, Idle: summary.idle, IdleXact: summary.idle_in_transaction, Users: summary.users, Clients: summary.clients};
         Object.entries(values).forEach(([key, value]) => {
             const item = document.getElementById(`activeSessionsSummary${key}`);
@@ -2606,9 +2756,9 @@
                     <td>${escapeHtml(session.application_name)}</td>
                     <td>${escapeHtml(client)}</td>
                     <td><span class="status-badge ${stateClass}" data-i18n>${escapeHtml(getActiveSessionStateLabel(session.state))}</span></td>
-                    <td>${escapeHtml(session.wait_event)}</td>
+                    <td>${escapeHtml(session.wait_event === 'Очередь ресурсов' ? translateInterfaceText(session.wait_event) : session.wait_event)}</td>
                     <td>${escapeHtml(session.backend_type)}</td>
-                    <td>${escapeHtml(session.session_duration)}</td>
+                    ${durationCell(session.session_duration)}
                     ${sqlCell(session.sql)}
                     ${canRunDestructiveActions() ? `<td class="backend-terminate-actions">${session.can_terminate ? `<button type="button" class="btn btn-sm btn-outline-danger active-session-terminate-btn" data-i18n data-sql-cell="9" data-active-session-pid="${escapeHtml(session.pid)}" data-token="${escapeHtml(session.token)}" title="Завершить сессию PID ${escapeHtml(session.pid)}" aria-label="Завершить сессию PID ${escapeHtml(session.pid)}">Завершить</button>` : '<span data-i18n title="Служебный процесс сервера">—</span>'}</td>` : ''}
                 </tr>
@@ -2713,7 +2863,7 @@
             connectionRequest(apiUrl, {id: conn.id, pid: Number(pid), token: button.dataset.token})
                 .then(data => {
                     showToast(`✅ ${data.message}`);
-                    refresh(conn, {silent: true});
+                    if (String(activeConnectionId) === String(conn.id)) refresh(conn, {silent: true});
                     enableButtonLater(button);
                 })
                 .catch(error => {
@@ -2774,8 +2924,8 @@
         const locks = data.locks || [];
         const filterLabel = getBlockingLocksFilterLabel();
         if (count) count.textContent = filterLabel
-            ? `${locks.length} блокировок (${filterLabel})`
-            : `${locks.length} блокировок`;
+            ? `${countText(locks.length, 'блокировок')} (${filterLabel})`
+            : countText(locks.length, 'блокировок');
         if (!tbody) return;
         if (!locks.length) {
             tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted" data-i18n>Блокировки не найдены</td></tr>`;
@@ -2785,11 +2935,11 @@
             <tr>
                 <td><span class="text-danger"><strong>${escapeHtml(lock.blocked_pid)}</strong></span></td>
                 <td>${escapeHtml(lock.blocked_user)}</td>
-                <td>${escapeHtml(lock.blocked_duration)}</td>
+                ${durationCell(lock.blocked_duration)}
                 ${sqlCell(lock.blocked_query)}
                 <td><span class="text-warning"><strong>${escapeHtml(lock.blocker_pid ?? '—')}</strong></span></td>
                 <td>${escapeHtml(lock.blocker_user)}</td>
-                <td>${escapeHtml(lock.blocker_duration)}</td>
+                ${durationCell(lock.blocker_duration)}
                 ${lock.blocker_pid ? sqlCell(lock.blocker_query) : `<td data-i18n>${escapeHtml(lock.blocker_query)}</td>`}
                 ${canRunDestructiveActions() ? `<td class="backend-terminate-actions blocking-lock-actions">
                     <button type="button" class="btn btn-sm btn-outline-danger" data-i18n data-sql-cell="3" data-lock-pid="${escapeHtml(lock.blocked_pid)}" data-token="${escapeHtml(lock.blocked_token)}" title="Завершить заблокированный процесс PID ${escapeHtml(lock.blocked_pid)}">Завершить заблокированный</button>
@@ -2882,8 +3032,8 @@
         const count = document.getElementById('idleTransactionsCount');
         const transactions = data.transactions || [];
         if (count) count.textContent = idleTransactionsState.username
-            ? `${transactions.length} транзакций для ${idleTransactionsState.username}`
-            : `${transactions.length} транзакций`;
+            ? `${countText(transactions.length, 'транзакций')} для ${idleTransactionsState.username}`
+            : countText(transactions.length, 'транзакций');
         if (!tbody) return;
         if (!transactions.length) {
             tbody.innerHTML = `<tr><td colspan="${canRunDestructiveActions() ? 9 : 8}" class="text-muted" data-i18n>Транзакции не найдены</td></tr>`;
@@ -2896,8 +3046,8 @@
                 <td>${escapeHtml(transaction.application_name)}</td>
                 <td>${escapeHtml(transaction.client_addr)}</td>
                 <td><span class="status-badge ${getSessionStateClass(transaction.state)}" data-i18n>${escapeHtml(getActiveSessionStateLabel(transaction.state))}</span></td>
-                <td>${escapeHtml(transaction.transaction_duration)}</td>
-                <td>${escapeHtml(transaction.idle_duration)}</td>
+                ${durationCell(transaction.transaction_duration)}
+                ${durationCell(transaction.idle_duration)}
                 ${sqlCell(transaction.sql)}
                 ${canRunDestructiveActions() ? `<td class="backend-terminate-actions"><button type="button" class="btn btn-sm btn-outline-danger" data-i18n data-sql-cell="7" data-transaction-pid="${escapeHtml(transaction.pid)}" data-token="${escapeHtml(transaction.token)}" title="Завершить транзакцию PID ${escapeHtml(transaction.pid)}">Завершить</button></td>` : ''}
             </tr>
@@ -3018,9 +3168,9 @@
         const sizeMetrics = data.size_metrics || [];
         const settings = data.settings || [];
         const usage = data.usage || [];
-        if (sizeCount) sizeCount.textContent = `${sizeMetrics.length} метрик`;
-        if (settingsCount) settingsCount.textContent = `${settings.length} параметров`;
-        if (usageCount) usageCount.textContent = `${usage.length} показателя`;
+        if (sizeCount) sizeCount.textContent = countText(sizeMetrics.length, 'метрик');
+        if (settingsCount) settingsCount.textContent = countText(settings.length, 'параметров');
+        if (usageCount) usageCount.textContent = countText(usage.length, 'показателей');
         updateMemorySizeMetricsChart(sizeMetrics);
         if (sizeTbody) {
             if (!sizeMetrics.length) {
@@ -3114,7 +3264,7 @@
             donut.style.setProperty('--role-yes', `${percent}%`);
             donut.setAttribute('aria-label', `${enabledLabel}: ${enabledCount}, ${disabledLabel}: ${Math.max(totalCount - enabledCount, 0)}`);
         }
-        if (summary) summary.textContent = totalCount > 0 ? `${enabledCount} / ${totalCount}` : '—';
+        if (summary) summary.textContent = totalCount > 0 ? `${enabledCount} / ${Math.max(totalCount - enabledCount, 0)}` : '—';
     }
 
     function updateUsersPrivilegeCharts(roles = [], summary = null) {
@@ -3131,11 +3281,11 @@
         return ['superuser', 'createdb', 'createrole', 'replication'].some(key => isRoleEnabled(role[key]));
     }
 
-    function updateGroupsPrivilegeCharts(roles = [], summary = null) {
+    function updateGroupsPrivilegeCharts(roles = [], summary = null, largest = roles) {
         const total = Number(summary?.total_count) || roles.length;
         const privilegedCount = summary ? Number(summary.privileged_count) || 0 : roles.filter(isPrivilegedRole).length;
         updateRoleDonut('groupsPrivilegedDonut', 'groupsPrivilegedSummary', privilegedCount, total, 'Привилегированные группы', 'Обычные группы');
-        renderGroupsMembersBars(roles);
+        renderGroupsMembersBars(largest);
     }
 
     function renderGroupsMembersBars(roles = []) {
@@ -3151,7 +3301,7 @@
         }
         container.innerHTML = topGroups.map(role => {
             const memberCount = Number(role.member_count) || 0;
-            const width = maxMembers > 0 ? Math.max((memberCount * 100) / maxMembers, 4) : 0;
+            const width = memberCount > 0 ? Math.max((memberCount * 100) / maxMembers, 4) : 0;
             return `
                 <div class="groups-members-row">
                     <span class="groups-members-name" title="${escapeHtml(role.name)}">${escapeHtml(role.name)}</span>
@@ -3306,7 +3456,12 @@
         maintenanceStatsState.page = Number(data.page) || 1;
         maintenanceStatsState.pageSize = Number(data.page_size) || defaultPaginationPageSize;
         const totalPages = Math.max(Math.ceil(maintenanceStatsState.totalCount / maintenanceStatsState.pageSize), 1);
-        if (count) count.textContent = `${tables.length} из ${maintenanceStatsState.totalCount} таблиц`;
+        if (maintenanceStatsState.page > totalPages) {
+            maintenanceStatsState.page = totalPages;
+            refreshMaintenanceStatsForConnection();
+            return;
+        }
+        if (count) count.textContent = shownOfTotal(tables.length, maintenanceStatsState.totalCount, 'таблиц');
         if (info) info.textContent = `Страница ${maintenanceStatsState.page} из ${totalPages}`;
         updateMaintenanceSortIndicators();
         updatePaginationButtons(maintenanceStatsState, 'maintenancePrevPageBtn', 'maintenanceNextPageBtn');
@@ -3318,7 +3473,7 @@
         }
         tbody.innerHTML = tables.map(table => {
             const deadPercent = Number(table.dead_percent) || 0;
-            const deadClass = deadPercent >= 10 ? 'text-danger' : (deadPercent >= 1 ? 'text-warning' : 'text-success');
+            const deadClass = `text-${getMaintenanceStatusClass(deadPercent)}`;
             const tableKey = getMaintenanceTableKey(table);
             const activeClass = tableKey === maintenanceStatsState.selectedTableKey ? ' active' : '';
             const runningJob = activeMaintenanceJobs().find(job => job.tableKey === tableKey);
@@ -3437,7 +3592,7 @@
 
     function drawHealthChart(canvasId, points, series) {
         const isWeekOrMore = Number(document.getElementById('healthHistoryRange').value) > 24;
-        const labels = points.map(point => new Date(point.time).toLocaleString([], isWeekOrMore ? {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'} : {hour: '2-digit', minute: '2-digit'}));
+        const labels = points.map(point => formatDateTime(point.time).slice(isWeekOrMore ? 5 : 11, 16));
         const datasets = series.map(({label, value, color}) => ({label: translateInterfaceText(label), data: points.map(value), borderColor: color, backgroundColor: color, borderWidth: 2, pointRadius: points.length > 40 ? 0 : 2, tension: 0.2, spanGaps: false}));
         const existing = charts[canvasId];
         if (existing) {
@@ -3445,7 +3600,7 @@
             existing.update();
             return;
         }
-        const muted = getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim();
+        const {legend, ticks: muted} = chartTextColors();
         charts[canvasId] = new Chart(document.getElementById(canvasId).getContext('2d'), {
             type: 'line',
             data: {labels, datasets},
@@ -3454,10 +3609,10 @@
                 maintainAspectRatio: false,
                 animation: false,
                 interaction: {mode: 'index', intersect: false},
-                plugins: {legend: {display: series.length > 1, labels: {color: muted, boxWidth: 12}}},
+                plugins: {legend: {display: series.length > 1, labels: {color: legend, boxWidth: 12}}},
                 scales: {
                     x: {ticks: {color: muted, maxTicksLimit: 6, maxRotation: 0}, grid: {display: false}},
-                    y: {ticks: {color: muted, maxTicksLimit: 5}, grid: {color: 'rgba(128,128,128,0.15)'}, beginAtZero: canvasId !== 'healthCacheChart' && canvasId !== 'healthSizeChart'}
+                    y: {ticks: {color: muted, maxTicksLimit: 5}, grid: {color: CHART_GRID_COLOR}, beginAtZero: canvasId !== 'healthCacheChart' && canvasId !== 'healthSizeChart'}
                 }
             }
         });
@@ -3533,6 +3688,10 @@
         }[operation] || String(operation || '').toUpperCase();
     }
 
+    let renderedBackgroundJobs = '';
+    // Список операций, запрошенный до завершения операции, может прийти после него: такая операция не отслеживается заново.
+    const finishedMaintenanceJobIds = new Set();
+
     function renderBackgroundJobs(jobs = []) {
         const indicator = document.getElementById('backgroundJobsIndicator');
         const count = document.getElementById('backgroundJobsCount');
@@ -3546,16 +3705,12 @@
         if (clearAllButton) clearAllButton.disabled = dismissibleJobs.length === 0;
         if (!list) return;
         if (!visibleJobs.length) {
+            renderedBackgroundJobs = '';
             list.textContent = translateInterfaceText('Нет фоновых операций');
             return;
         }
-        const formatJobDateTime = value => {
-            if (!value) return '—';
-            const parsed = new Date(value);
-            return Number.isNaN(parsed.getTime()) ? '—' : parsed.toLocaleString();
-        };
         const finishedJobs = visibleJobs.filter(job => !activeJobs.includes(job)).slice(0, 8);
-        list.innerHTML = [...activeJobs, ...finishedJobs].map(job => {
+        const markup = [...activeJobs, ...finishedJobs].map(job => {
             const labels = {queued: 'В очереди', running: 'Выполняется', completed: 'Завершено', failed: 'Ошибка'};
             const canCancel = ['queued', 'running'].includes(job.status) && job.kind !== 'report' && (job.is_own || canRunDestructiveActions());
             const cancelButton = canCancel ? `<button class="btn btn-sm btn-outline-danger mt-1" type="button" data-i18n data-background-job-cancel="${escapeHtml(job.id)}">Отменить операцию</button>` : '';
@@ -3568,8 +3723,8 @@
                     <small>${escapeHtml(job.connection_name)} · <span data-i18n>${escapeHtml(labels[job.status] || job.status)}</span></small>
                     <small><span class="background-job-user-label" data-i18n>Пользователь:</span> ${escapeHtml(job.username || '—')}</small>
                     <dl class="background-job-times" data-i18n>
-                        <div><dt>Начало</dt><dd>${escapeHtml(formatJobDateTime(job.started))}</dd></div>
-                        <div><dt>Окончание</dt><dd>${escapeHtml(formatJobDateTime(job.finished))}</dd></div>
+                        <div><dt>Начало</dt><dd>${escapeHtml(formatDateTime(job.started))}</dd></div>
+                        <div><dt>Окончание</dt><dd>${escapeHtml(formatDateTime(job.finished))}</dd></div>
                     </dl>${download}
                 </div>`;
             }
@@ -3579,11 +3734,15 @@
                 <small>${escapeHtml(job.connection_name)} · <span data-i18n>${escapeHtml(labels[job.status] || job.status)}</span></small>
                 <small><span class="background-job-user-label" data-i18n>Пользователь:</span> ${escapeHtml(job.username || '—')}</small>
                 <dl class="background-job-times" data-i18n>
-                    <div><dt>Начало</dt><dd>${escapeHtml(formatJobDateTime(job.started))}</dd></div>
-                    <div><dt>Окончание</dt><dd>${escapeHtml(formatJobDateTime(job.finished))}</dd></div>
+                    <div><dt>Начало</dt><dd>${escapeHtml(formatDateTime(job.started))}</dd></div>
+                    <div><dt>Окончание</dt><dd>${escapeHtml(formatDateTime(job.finished))}</dd></div>
                 </dl>${cancelButton}
             </div>`;
         }).join('');
+        // Без изменений список не перерисовывается: иначе щелчок и фокус попадали бы на уже удалённую кнопку.
+        if (markup === renderedBackgroundJobs) return;
+        renderedBackgroundJobs = markup;
+        list.innerHTML = markup;
     }
 
     function loadBackgroundJobs() {
@@ -3597,12 +3756,11 @@
             jobs.filter(job => ['queued', 'running'].includes(job.status)).forEach(job => {
                 // Чужие операции видны в списке, но окно с результатом получает только их автор.
                 if (job.kind === 'report' || job.operation === 'row_distribution' || !job.is_own) return;
-                if (maintenanceJobs.has(job.id)) return;
+                if (maintenanceJobs.has(job.id) || finishedMaintenanceJobIds.has(job.id)) return;
                 maintenanceJobs.set(job.id, {...job, tableKey: `${job.schema_name}.${job.table_name}`});
                 pollMaintenanceJob(job.id);
             });
         }).catch(error => {
-            renderBackgroundJobs([]);
             // This poll runs every 10s — only notify once per failure streak so a
             // dropped session/network blip doesn't spam a toast on every tick.
             if (!backgroundJobsErrorNotified) {
@@ -3625,7 +3783,10 @@
             const open = panel?.hasAttribute('hidden');
             if (open) panel.removeAttribute('hidden'); else panel?.setAttribute('hidden', '');
             indicator.setAttribute('aria-expanded', String(open));
-            if (open) loadBackgroundJobs();
+            if (open) {
+                keepInsideContent(panel);
+                loadBackgroundJobs();
+            }
         });
         panel?.addEventListener('click', event => event.stopPropagation());
         list?.addEventListener('click', event => {
@@ -3635,7 +3796,10 @@
                 connectionRequest(maintenanceCancelApiUrl, {job_id: cancelButton.dataset.backgroundJobCancel})
                     .then(data => showToast(`✅ ${data.message}`))
                     .catch(error => showToast(`❌ ${error.message}`))
-                    .finally(loadBackgroundJobs);
+                    .finally(() => {
+                        cancelButton.disabled = false;
+                        loadBackgroundJobs();
+                    });
                 return;
             }
             const button = event.target.closest('[data-background-job-clear]');
@@ -3660,13 +3824,18 @@
     function showMaintenanceResult(job) {
         const modalElement = document.getElementById('maintenanceResultModal');
         if (!modalElement) return;
+        if (document.body.classList.contains('modal-open')) {
+            // Поверх открытого окна результат забрал бы клавиатуру: он покажется, когда окно закроют.
+            document.addEventListener('hidden.bs.modal', () => showMaintenanceResult(job), {once: true});
+            return;
+        }
         const succeeded = job.status === 'completed';
         document.getElementById('maintenanceResultOperation').textContent = getMaintenanceOperationLabel(job.operation);
         document.getElementById('maintenanceResultTable').textContent = `${job.schema_name}.${job.table_name}`;
         document.getElementById('maintenanceResultStatus').innerHTML = succeeded
             ? '<span class="badge bg-success">Успешно завершено</span>'
             : '<span class="badge bg-danger">Ошибка</span>';
-        document.getElementById('maintenanceResultDuration').textContent = `${Number(job.duration_seconds || 0).toLocaleString()} с`;
+        document.getElementById('maintenanceResultDuration').textContent = `${interfaceNumberFormat.format(job.duration_seconds || 0)} с`;
         const message = document.getElementById('maintenanceResultMessage');
         message.textContent = job.message || (succeeded ? 'Операция успешно завершена' : 'Операция завершилась с ошибкой');
         message.className = `alert ${succeeded ? 'alert-success' : 'alert-danger'} mb-3`;
@@ -3692,13 +3861,15 @@
                     const job = data.job;
                     const trackedJob = maintenanceJobs.get(jobId);
                     if (!trackedJob) return;
+                    const isStatusChanged = trackedJob.status !== job.status;
                     trackedJob.status = job.status;
                     if (['queued', 'running'].includes(job.status)) {
-                        loadBackgroundJobs();
+                        if (isStatusChanged) loadBackgroundJobs();
                         pollMaintenanceJob(jobId);
                         return;
                     }
                     maintenanceJobs.delete(jobId);
+                    finishedMaintenanceJobIds.add(jobId);
                     const operationLabel = getMaintenanceOperationLabel(job.operation);
                     const tableLabel = `${job.schema_name}.${job.table_name}`;
                     if (job.status === 'completed') {
@@ -3710,13 +3881,13 @@
                     showMaintenanceResult(job);
                     // Сначала список операций: по нему таблица решает, свободны ли кнопки.
                     loadBackgroundJobs().finally(() => {
-                        if (job.status === 'completed') refreshMaintenanceStatsForConnection();
+                        if (job.status === 'completed') refreshMaintenanceStatsForConnection(undefined, {silent: true});
                     });
                 })
                 .catch(error => {
                     maintenanceJobs.delete(jobId);
                     showToast(`❌ Не удалось получить статус обслуживания: ${error.message}`);
-                    refreshMaintenanceStatsForConnection();
+                    refreshMaintenanceStatsForConnection(undefined, {silent: true});
                 });
         }, 1500);
     }
@@ -3737,20 +3908,21 @@
             .then(data => {
                 maintenanceJobs.set(data.job.id, {...data.job, tableKey});
                 showToast(`⏳ ${getMaintenanceOperationLabel(operation)} для ${tableKey} запущен в фоне`);
-                refreshMaintenanceStatsForConnection();
+                refreshMaintenanceStatsForConnection(undefined, {silent: true});
                 pollMaintenanceJob(data.job.id);
                 loadBackgroundJobs();
             })
             .catch(error => showToast(`❌ Не удалось запустить обслуживание: ${error.message}`));
     }
 
-    function refreshMaintenanceStatsForConnection(conn = connections.find(c => String(c.id) === String(activeConnectionId))) {
+    // silent — таблица остаётся на экране до ответа: иначе прокрутка сбрасывалась бы в начало.
+    function refreshMaintenanceStatsForConnection(conn = connections.find(c => String(c.id) === String(activeConnectionId)), {silent = false} = {}) {
         if (!conn || !/^\d+$/.test(String(conn.id))) {
             renderMaintenanceStatsWarning('Выберите сохранённое подключение для загрузки статистики обслуживания');
             return;
         }
         const requestId = ++maintenanceStatsRequestId;
-        renderMaintenanceStatsWarning('Загрузка статистики обслуживания...');
+        if (!silent) renderMaintenanceStatsWarning('Загрузка статистики обслуживания...');
         connectionRequest(maintenanceStatsApiUrl, {
             id: conn.id,
             page: maintenanceStatsState.page,
@@ -3863,7 +4035,7 @@
 
     function formatRowCount(value) {
         const number = Number(value) || 0;
-        return new Intl.NumberFormat('ru-RU').format(number);
+        return interfaceNumberFormat.format(number);
     }
 
 
@@ -3929,7 +4101,7 @@
         const total = materializedCount + ordinaryCount;
         const materializedPercent = total > 0 ? Math.round((materializedCount / total) * 100) : 0;
         const materializedSizeBytes = Number(summary?.materialized_size_bytes ?? views.reduce((acc, view) => acc + (Number(view.size_bytes) || 0), 0)) || 0;
-        const formattedSize = summary?.materialized_size || `${formatDatabaseSize(materializedSizeBytes).value} ${formatDatabaseSize(materializedSizeBytes).unit}`;
+        const formattedSize = summary?.materialized_size ? localizeSize(summary.materialized_size) : `${formatDatabaseSize(materializedSizeBytes).value} ${formatDatabaseSize(materializedSizeBytes).unit}`;
 
         donut.style.setProperty('--role-yes', `${materializedPercent}%`);
         donut.setAttribute('aria-label', `Материализованные представления: ${materializedCount}, обычные представления: ${ordinaryCount}`);
@@ -3985,7 +4157,7 @@
         const minRows = counts.filter(value => value > 0).length ? Math.min(...counts.filter(value => value > 0)) : 0;
         charts.segmentDist.data.labels = segments.map(item => `sg${item.segment_id}`);
         charts.segmentDist.data.datasets[0].data = counts;
-        charts.segmentDist.data.datasets[0].backgroundColor = counts.map(value => value === maxRows && maxRows > 0 ? '#ef4444' : value === minRows && minRows > 0 ? '#10b981' : '#4f8cff');
+        charts.segmentDist.data.datasets[0].backgroundColor = counts.map(value => maxRows === minRows ? '#4f8cff' : value === maxRows && maxRows > 0 ? '#ef4444' : value === minRows && minRows > 0 ? '#10b981' : '#4f8cff');
         charts.segmentDist.update();
     }
 
@@ -4036,7 +4208,7 @@
         currentDistributionSegments = data.segments || [];
         currentDistributionTotalRows = Number(data.metrics?.total_rows) || 0;
         if (tableName) tableName.textContent = `${data.schema_name}.${data.table_name}${data.is_replicated ? ` · ${translateInterfaceText('реплицирована: полная копия на каждом сегменте')}` : ''}`;
-        if (count) count.textContent = `${currentDistributionSegments.length} сегментов`;
+        if (count) count.textContent = countText(currentDistributionSegments.length, 'сегментов');
         document.getElementById('distributionEstimateNotice').classList.toggle('d-none', !data.is_estimate && !data.needs_count);
         document.getElementById('distributionEstimateText').textContent = translateInterfaceText(data.needs_count
             ? 'Таблица большая, а статистики по ней нет. Выполните ANALYZE или посчитайте строки в фоне'
@@ -4171,7 +4343,7 @@
     function renderDistributionTableOptions(tables) {
         const select = document.getElementById('distributionTableSelect');
         const count = document.getElementById('distributionTableCount');
-        if (count) count.textContent = `${tables.length} таблиц`;
+        if (count) count.textContent = countText(tables.length, 'таблиц');
         if (!select) return;
         if (!tables.length) {
             selectedDistributionTable = null;
@@ -4185,8 +4357,12 @@
         // Подсчёт строк читает таблицу целиком, поэтому сам по себе он не запускается: ни при открытии вкладки, ни при возврате на неё.
         const previousLabel = selectedDistributionTable ? distributionTableOptionLabel(selectedDistributionTable) : '';
         selectedDistributionTable = tables.find(table => distributionTableOptionLabel(table) === previousLabel) || null;
-        select.value = selectedDistributionTable ? previousLabel : '';
-        renderDistributionPickerOptions(tables);
+        if (!selectedDistributionTable && document.activeElement === select && select.value) {
+            openDistributionTablePicker(select.value); // список загрузился, пока пользователь набирал имя
+        } else {
+            select.value = selectedDistributionTable ? previousLabel : '';
+            renderDistributionPickerOptions(tables);
+        }
         if (!selectedDistributionTable) renderDistributionWarning('Выберите таблицу для расчёта распределения');
     }
 
@@ -4209,6 +4385,7 @@
         if (distributionConnectionId !== String(conn.id)) {
             distributionConnectionId = String(conn.id);
             distributionRequestId += 1;
+            distributionTables = [];
             selectedDistributionTable = null;
             renderDistributionWarning('Выберите таблицу для расчёта распределения');
         }
@@ -4245,8 +4422,12 @@
             openDistributionTablePicker('');
         });
         select?.addEventListener('input', function() {
-            selectedDistributionTable = null;
             openDistributionTablePicker(this.value);
+        });
+        // Поиск не отменяет выбор: результат выбранной таблицы ещё на экране, и поле снова называет её.
+        select?.addEventListener('blur', function() {
+            const isTable = distributionTables.some(table => distributionTableOptionLabel(table) === this.value.trim());
+            if (selectedDistributionTable && !isTable) this.value = distributionTableOptionLabel(selectedDistributionTable);
         });
         select?.addEventListener('keydown', function(event) {
             const optionButtons = [...(options?.querySelectorAll('.distribution-table-option') || [])];
@@ -4268,7 +4449,7 @@
                 const label = activeOption?.dataset.tableLabel || this.value.trim();
                 const table = distributionTables.find(item => distributionTableOptionLabel(item) === label);
                 if (table) selectDistributionTable(table);
-                else refreshDistributionForSelectedTable();
+                else if (this.value.trim()) showToast('⚠️ Таблица не найдена: выберите её из списка');
             } else if (event.key === 'Escape') {
                 closeDistributionTablePicker();
             }
@@ -4331,7 +4512,7 @@
             connectionRequest(deleteTempTableApiUrl, {id: conn.id, schema_name: schemaName, table_name: tableName})
                 .then(data => {
                     showToast(`✅ ${data.message}`);
-                    refreshTempTablesForConnection(conn);
+                    if (String(activeConnectionId) === String(conn.id)) refreshTempTablesForConnection(conn);
                 })
                 .catch(error => {
                     button.disabled = false;
@@ -4399,7 +4580,7 @@
                 if (topButtons[0]) topButtons[0].disabled = bottomButtons[0]?.disabled ?? true;
                 if (topButtons[1]) topButtons[1].disabled = bottomButtons[1]?.disabled ?? true;
                 if (topInfo) topInfo.textContent = info.textContent;
-                if (topSelect) topSelect.value = select.value;
+                if (topSelect && topSelect.value !== select.value) setFilterSelectValue(topSelect, select.value);
             };
             topButtons[0]?.addEventListener('click', () => bottomButtons[0]?.click());
             topButtons[1]?.addEventListener('click', () => bottomButtons[1]?.click());
@@ -4511,10 +4692,13 @@
         const text = String(info ?? '');
         if (window.DBStatI18n?.language !== 'en') return text;
         return text.split('; ').map(part => {
+            const [, prefix, rest] = part.match(/^(Неудачная попытка входа|Неудачная попытка входа в Django admin|Вход в Django admin): ([\s\S]*)$/) || [];
+            if (prefix) return `${translateInterfaceText(`${prefix}:`)} ${rest}`;
             const [, label, value] = part.match(/^([^:]+): ([\s\S]*)$/) || [];
             if (label === undefined) return part.replace(/^role=.+$|^попытка №\d+$/, translateInterfaceText);
             const isInterfaceValue = auditInterfaceValues.has(label);
-            const values = isInterfaceValue ? value.split(', ').map(translateInterfaceText).join(', ') : value;
+            const isDuration = label.startsWith('Длительность ');
+            const values = isInterfaceValue ? value.split(', ').map(translateInterfaceText).join(', ') : isDuration ? translateInterfaceText(value) : value;
             return `${translateInterfaceText(`${label}:`)} ${values}`;
         }).join('; ');
     }
@@ -4531,7 +4715,7 @@
         const tbody = document.getElementById('auditEventsTableBody');
         const count = document.getElementById('auditEventsCount');
         if (count) {
-            count.textContent = `${events.length} из ${auditState.totalCount} записей`;
+            count.textContent = shownOfTotal(events.length, auditState.totalCount, 'записей');
         }
         updateAuditPaginationButtons();
         updateAuditSortIndicators();
@@ -4545,7 +4729,7 @@
                 <td class="audit-created">${escapeHtml(event.created)}</td>
                 <td><strong>${escapeHtml(event.username)}</strong></td>
                 <td><span class="audit-action-badge ${getAuditActionBadgeClass(event.action_type)}" data-i18n>${escapeHtml(event.action_label || event.action_type)}</span></td>
-                <td class="audit-info-cell">${escapeHtml(translateAuditInfo(event.info))}</td>
+                <td class="audit-info-cell">${escapeHtml(translateAuditInfo(event.info).replaceAll('\u001f', '.'))}</td>
             </tr>
         `).join('');
     }
@@ -4564,13 +4748,7 @@
         const url = `${auditEventsApiUrl}?${params.toString()}`;
         renderAuditWarning('Загрузка аудита...');
         apiFetch(url)
-            .then(async response => {
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok || data.ok === false) {
-                    throw new Error(data.message || 'Не удалось получить аудит');
-                }
-                return data;
-            })
+            .then(response => parseApiResponse(response, 'Не удалось получить аудит'))
             .then(data => {
                 if (requestId === auditRequestId) renderAuditEvents(data);
             })
@@ -4662,6 +4840,17 @@
         });
     }
 
+    async function parseApiResponse(response, fallbackMessage = 'Ошибка запроса') {
+        const data = await response.json().catch(() => {
+            // Например, страница прокси вместо ответа приложения. Пустой список вместо ошибки был бы неправдой.
+            if (response.ok) throw new Error('Сервер прислал непонятный ответ. Обновите страницу');
+            return {};
+        });
+        if (response.ok && data.ok !== false) return data;
+        const isMissingConnection = response.status === 404 && !data.message;
+        throw new Error(isMissingConnection ? 'Подключение удалено или доступ к нему закрыт. Обновите страницу' : data.message || fallbackMessage);
+    }
+
     function connectionRequest(url, payload) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), CONNECTION_REQUEST_TIMEOUT_MS);
@@ -4673,13 +4862,7 @@
             },
             body: JSON.stringify(payload),
             signal: controller.signal
-        }).then(async response => {
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok || data.ok === false) {
-                throw new Error(data.message || 'Ошибка запроса');
-            }
-            return data;
-        }).catch(error => {
+        }).then(response => parseApiResponse(response)).catch(error => {
             if (error.name === 'AbortError') {
                 throw new Error('База данных не ответила за 20 секунд. Возможно, объект заблокирован или сервер перегружен');
             }
@@ -4703,10 +4886,7 @@
                     headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken')},
                     body: JSON.stringify({id: conn.id})
                 });
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok || data.ok === false) {
-                    throw new Error(data.message || 'Не удалось сформировать PDF-отчёт');
-                }
+                const data = await parseApiResponse(response, 'Не удалось сформировать PDF-отчёт');
                 showToast('✅ Формирование PDF запущено в фоне');
                 document.dispatchEvent(new CustomEvent('dbstat:reports-changed'));
                 loadBackgroundJobs();
@@ -4719,12 +4899,12 @@
         });
     }
 
-    function pollReportJob(jobId) {
+    // failures — сбои подряд: из-за одного сообщение о готовности не должно пропасть.
+    function pollReportJob(jobId, failures = 0) {
         window.setTimeout(async () => {
             try {
                 const response = await apiFetch(`${databasePdfReportApiUrl}?job_id=${encodeURIComponent(jobId)}`);
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok || data.ok === false) throw new Error(data.message || 'Не удалось проверить состояние PDF-отчёта');
+                const data = await parseApiResponse(response, 'Не удалось проверить состояние PDF-отчёта');
                 document.dispatchEvent(new CustomEvent('dbstat:reports-changed'));
                 loadBackgroundJobs();
                 if (['queued', 'running'].includes(data.job.status)) {
@@ -4735,7 +4915,8 @@
                     showToast(`❌ ${data.job.message || 'Не удалось сформировать PDF-отчёт'}`);
                 }
             } catch (error) {
-                showToast(`❌ ${error.message}`);
+                if (failures < 5) pollReportJob(jobId, failures + 1);
+                else showToast(`❌ ${error.message}`);
             }
         }, 2000);
     }
@@ -5298,7 +5479,7 @@
         // Background prefetch (runs regardless of which page is active) — logged
         // rather than surfaced to the user, who may be looking at a different
         // page entirely; the Favorites page itself reports errors when visited.
-        if (conn?.id) loadFavorites(conn.id).catch(error => console.warn('Не удалось предзагрузить избранное:', error));
+        if (conn?.id) loadFavorites(conn.id);
         refreshPageData(getCurrentActivePageId(), conn);
     }
 
@@ -5314,6 +5495,7 @@
         });
         document.querySelectorAll('.page').forEach(page => page.classList.remove('active'));
         document.getElementById('page-' + nextPageId).classList.add('active');
+        document.querySelector('.main-content').scrollTo(0, 0); // на низком экране прокрутка общая для всех страниц
         document.getElementById('pageTitle').innerHTML = pageTitles[nextPageId] || nextPageId;
 
         if (persist) {
@@ -5332,7 +5514,9 @@
         }, 100);
 
         if (window.innerWidth <= 992) {
-            document.getElementById('sidebar').classList.remove('open');
+            // Закрытое меню скрыто полностью: фокус, оставшийся внутри, пропал бы.
+            if (document.getElementById('sidebar').contains(document.activeElement)) closeMobileMenuFromKeyboard();
+            else setMobileMenuOpen(false);
         }
     }
 
@@ -5343,12 +5527,19 @@
         favoriteItems = [];
         favoriteKeys = new Set();
         updateFavoriteButtons();
-        loadFavorites().catch(error => console.warn('Не удалось загрузить избранное:', error));
+        favoritesMessage = 'Загрузка данных...';
+        renderFavoritesPage();
+        loadFavorites();
         livePages.forEach(({renderWarning}, pageId) => {
             renderWarning('Загрузка данных...');
             renderHiddenSessionsNotice(pageId, 0);
         });
         renderMaintenanceStatsWarning('Загрузка статистики обслуживания...');
+        currentSegments = [];
+        currentSegmentsWarningHtml = '';
+        document.getElementById('segmentMetricsSummary').innerHTML = '';
+        setTableMessage('segmentsTableBody', 5, 'Загрузка данных...');
+        updateSegmentsChart([]);
         activatePage(pageId, options);
     }
 
@@ -5368,7 +5559,7 @@
             updateSidebarForConnection(conn);
             // Та же страница на другом сервере: обычно сравнивают одно и то же.
             openActiveConnection(getCurrentActivePageId());
-            showToast(`🔌 Подключено к ${conn.name}`);
+            showToast(`🔌 Выбрано подключение ${conn.name}`);
         }
     }
 
@@ -5440,15 +5631,17 @@
             return;
         }
 
+        const formId = connectionFormId;
         const finishDelete = message => {
             connections = connections.filter(item => String(item.id) !== String(conn.id));
-            if (String(activeConnectionId) === String(conn.id)) {
+            const isActive = String(activeConnectionId) === String(conn.id);
+            if (isActive) {
                 activeConnectionId = connections[0]?.id || null;
                 persistActiveConnectionId(activeConnectionId);
             }
             populateConnectionSelect();
-            openActiveConnection();
-            modalInstance.hide();
+            if (isActive) openActiveConnection();
+            if (formId === connectionFormId) modalInstance.hide();
             showToast(message);
         };
 
@@ -5460,6 +5653,21 @@
         connectionRequest(connectionDeleteApiUrl, {id: payload.id})
             .then(data => finishDelete(`✅ ${data.message}`))
             .catch(error => showToast(`❌ ${error.message}`));
+    }
+
+    // Растёт при каждом открытии и закрытии формы: ответ на прежнюю отправку не должен менять новую форму.
+    let connectionFormId = 0;
+
+    function initConnectionForm() {
+        const modalElement = document.getElementById('connectionModal');
+        ['show.bs.modal', 'hide.bs.modal'].forEach(name => modalElement.addEventListener(name, () => {
+            connectionFormId += 1;
+            document.getElementById('saveConnectionBtn').disabled = false;
+        }));
+        document.getElementById('connectionForm').addEventListener('submit', event => {
+            event.preventDefault();
+            saveConnection();
+        });
     }
 
     function saveConnection() {
@@ -5475,29 +5683,37 @@
         }
 
         const saveButton = document.getElementById('saveConnectionBtn');
+        if (saveButton.disabled) return;
         saveButton.disabled = true;
+        const formId = connectionFormId;
+        const isFormOpen = () => formId === connectionFormId;
         showToast(`🔍 Проверка подключения "${payload.name}"...`);
         connectionRequest(connectionTestApiUrl, payload)
-            .then(() => connectionRequest(connectionApiUrl, payload))
+            .then(() => (isFormOpen() ? connectionRequest(connectionApiUrl, payload) : null)) // форму закрыли: сохранять уже не просят
             .then(data => {
+                if (!data) return;
                 const savedConnection = {...data.connection, status: 'online'};
-                const existingIndex = connections.findIndex(conn => String(conn.id) === String(savedConnection.id) || (connectionModalMode === 'edit' && !payload.id && String(conn.id) === String(activeConnectionId)));
+                const existingIndex = connections.findIndex(conn => String(conn.id) === String(savedConnection.id));
                 if (existingIndex >= 0) {
                     connections[existingIndex] = savedConnection;
                 } else {
                     connections.push(savedConnection);
                 }
-                activeConnectionId = savedConnection.id;
-                persistActiveConnectionId(activeConnectionId);
+                const isActive = String(activeConnectionId) === String(savedConnection.id);
+                if (isFormOpen() || isActive || !activeConnectionId) {
+                    activeConnectionId = savedConnection.id;
+                    persistActiveConnectionId(activeConnectionId);
+                    updateConnectionTooltip(savedConnection);
+                    updateSidebarForConnection(savedConnection);
+                    // После правки остаётся та же страница, новое подключение открывается с обзора.
+                    openActiveConnection(existingIndex >= 0 ? getCurrentActivePageId() : undefined);
+                }
                 populateConnectionSelect();
-                updateConnectionTooltip(savedConnection);
-                updateSidebarForConnection(savedConnection);
-                openActiveConnection();
-                modalInstance.hide();
+                if (isFormOpen()) modalInstance.hide();
                 showToast(`✅ Подключение "${savedConnection.name}" проверено и сохранено`);
             })
             .catch(error => showToast(`❌ ${error.message}`))
-            .finally(() => { saveButton.disabled = false; });
+            .finally(() => { if (isFormOpen()) saveButton.disabled = false; });
     }
 
     function testNewConnection() {
@@ -5550,7 +5766,6 @@
         document.getElementById('connectionEditBtn')?.addEventListener('click', editConnection);
         document.getElementById('connectionDeleteBtn')?.addEventListener('click', deleteConnection);
         document.getElementById('testNewConnectionBtn')?.addEventListener('click', testNewConnection);
-        document.getElementById('saveConnectionBtn')?.addEventListener('click', saveConnection);
     }
 
     // ============================
@@ -5596,9 +5811,28 @@
     }
 
     // ============================
-    // CHARTS - Light Theme
+    // CHARTS
     // ============================
+    const CHART_GRID_COLOR = 'rgba(128, 128, 128, 0.15)';
+
+    function chartTextColors() {
+        const styles = getComputedStyle(document.documentElement);
+        return {legend: styles.getPropertyValue('--text-secondary').trim(), ticks: styles.getPropertyValue('--text-muted').trim()};
+    }
+
+    // Графики рисуются на canvas и сами за сменой темы не следят.
+    document.addEventListener('dbstat:themechange', () => {
+        const {legend, ticks} = chartTextColors();
+        Object.values(charts).forEach(chart => {
+            if (!chart?.options) return;
+            if (chart.options.plugins.legend.labels) chart.options.plugins.legend.labels.color = legend;
+            Object.values(chart.options.scales).forEach(scale => { scale.ticks.color = ticks; });
+            chart.update('none');
+        });
+    });
+
     function initCharts() {
+        const {legend: legendColor, ticks: tickColor} = chartTextColors();
         const colors = {
             blue: '#4f8cff',
             green: '#22c55e',
@@ -5617,7 +5851,7 @@
             plugins: {
                 legend: {
                     labels: {
-                        color: '#4a5568',
+                        color: legendColor,
                         boxWidth: 12,
                         padding: 12,
                         font: {size: 11, family: 'Inter'}
@@ -5626,12 +5860,12 @@
             },
             scales: {
                 x: {
-                    ticks: {color: '#8a9bb0', font: {size: 9, family: 'Inter'}},
-                    grid: {color: 'rgba(0,0,0,0.04)'}
+                    ticks: {color: tickColor, font: {size: 9, family: 'Inter'}},
+                    grid: {color: CHART_GRID_COLOR}
                 },
                 y: {
-                    ticks: {color: '#8a9bb0', font: {size: 9, family: 'Inter'}},
-                    grid: {color: 'rgba(0,0,0,0.04)'}
+                    ticks: {color: tickColor, font: {size: 9, family: 'Inter'}},
+                    grid: {color: CHART_GRID_COLOR}
                 }
             }
         };
@@ -5650,11 +5884,11 @@
             options: {
                 ...chartOptions,
                 scales: {
-                    x: {stacked: true, ticks: {color: '#8a9bb0', font: {size: 10, family: 'Inter'}}, grid: {color: 'rgba(0,0,0,0.04)'}},
-                    y: {stacked: true, ticks: {stepSize: 1, color: '#8a9bb0', font: {size: 9, family: 'Inter'}}, grid: {color: 'rgba(0,0,0,0.04)'}}
+                    x: {stacked: true, ticks: {color: tickColor, font: {size: 10, family: 'Inter'}}, grid: {color: CHART_GRID_COLOR}},
+                    y: {stacked: true, ticks: {stepSize: 1, color: tickColor, font: {size: 9, family: 'Inter'}}, grid: {color: CHART_GRID_COLOR}}
                 },
                 plugins: {
-                    legend: {labels: {color: '#4a5568', boxWidth: 12, font: {size: 11, family: 'Inter'}}}
+                    legend: {labels: {color: legendColor, boxWidth: 12, font: {size: 11, family: 'Inter'}}}
                 }
             }
         });

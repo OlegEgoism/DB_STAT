@@ -3,7 +3,7 @@ from django.views.decorators.http import require_http_methods
 
 from db_statistics.queries import infrastructure_sql
 from db_statistics.views.auth import _require_greenplum_connection, _require_payload_connection
-from db_statistics.views.formatting import _format_local_datetime
+from db_statistics.views.formatting import _format_duration, _format_local_datetime
 from db_statistics.views.helpers import _read_json_body
 from db_statistics.views.pool import _fetch_db_resultsets, _fetch_db_rows, _query_or_error, _server_timeouts
 
@@ -42,7 +42,7 @@ def database_overview(request):
     basic_settings = [
         {"key": "host", "label": "Хост", "value": db_connection.host},
         {"key": "port", "label": "Порт", "value": db_connection.port},
-        {"key": "server_uptime", "label": "Время работы БД", "value": str(row[6]) if row[6] else "—"},
+        {"key": "server_uptime", "label": "Время работы БД", "value": _format_duration(row[6])},
         {"key": "server_started_at", "label": "Запущена", "value": _format_local_datetime(row[5])},
         {"key": "server_version", "label": "Версия сервера", "value": row[7] or "—"},
         {"key": "server_encoding", "label": "Кодировка сервера", "value": row[8] or "—"},

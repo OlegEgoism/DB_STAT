@@ -57,7 +57,8 @@ def maintenance_sql(server, *, direction, sort_column, where_sql):
             COUNT(*) OVER() AS total_count
         FROM maintenance
         {where_sql}
-        ORDER BY {sort_column} {direction}, schemaname ASC, relname ASC
+        -- «Никогда» — самая старая дата, поэтому она последняя при сортировке «сначала новые».
+        ORDER BY {sort_column} {direction} NULLS {"FIRST" if direction == "ASC" else "LAST"}, schemaname ASC, relname ASC
         LIMIT %s OFFSET %s;
     """
 

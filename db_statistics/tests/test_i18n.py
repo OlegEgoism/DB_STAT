@@ -9,8 +9,9 @@ from django.urls import reverse
 from django.utils import timezone, translation
 from django.utils.translation import gettext
 
-from db_statistics.models import DBConnection, DBLoginAttempt, DBUser, ReportJob
+from db_statistics.models import DBAudit, DBConnection, DBLoginAttempt, DBUser, ReportJob
 from db_statistics.views.additional import _lockout_message
+from db_statistics.views.audit import AUDIT_ACTION_LABELS_EN
 from db_statistics.views.reports import _report_sections, _run_report_job
 
 PASSWORD = "correct-horse-battery"
@@ -98,3 +99,14 @@ class ReportLanguageTests(TestCase):
         job.refresh_from_db()
         self.assertEqual(job.status, "completed")
         self.assertEqual(job.message, "PDF report is ready for download")
+
+
+class AuditOrderTests(TestCase):
+    def test_every_action_has_an_english_label_for_sorting(self):
+        self.assertEqual(set(AUDIT_ACTION_LABELS_EN), {value for value, _label in DBAudit.ACTION_TYPES})
+
+    def test_page_dictionary_contains_the_same_labels(self):
+        script = (settings.BASE_DIR / "static/js/i18n.js").read_text(encoding="utf-8")
+        for value, label in DBAudit.ACTION_TYPES:
+            with self.subTest(action=value):
+                self.assertIn(f"'{label}': '{AUDIT_ACTION_LABELS_EN[value]}'", script)

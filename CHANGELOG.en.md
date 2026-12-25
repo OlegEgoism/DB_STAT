@@ -2,6 +2,27 @@
 
 [Русский](CHANGELOG.md) | **English**
 
+## Next version
+
+### Before you update
+
+- A migration is applied: the standard page sizes 10, 20 and 50 become records in the settings.
+- Reload the DB STAT pages open in your browser.
+
+### Fixed
+
+- Data and buttons of the previous server do not appear after you switch the connection.
+- A closed connection form is not saved and does not switch the server. Escape in the type list does not close the form, Enter saves it.
+- A long connection list scrolls.
+- The favorites star does not remove an object that was added in another tab.
+- The group members chart is drawn, and the "superusers / regular" captions show the right numbers.
+- The server decides when a session ends: a wrong computer clock no longer signs you out.
+- Starting maintenance does not scroll the table to the top, and its result does not open over another dialog.
+- An unexpected server response is shown as an error, not as an empty list.
+- Sizes, dates, numbers and word forms are the same on all pages, and the English translation is more complete.
+- All buttons and columns are reachable on a phone, in a narrow window and at 200% zoom.
+- Better contrast, visible keyboard focus, dialogs return the focus, the menu closes with Escape.
+
 ## 1.1
 
 ### Before you update
