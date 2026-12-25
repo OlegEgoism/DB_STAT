@@ -2,7 +2,7 @@
 
 [Русский](CHANGELOG.md) | **English**
 
-## Next version
+## 1.1.1
 
 ### Before you update
 

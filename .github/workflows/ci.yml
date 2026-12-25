@@ -168,7 +168,11 @@ jobs:
           python manage.py collectstatic --noinput
 
       - name: Run tests against Greengage
-        run: make test-gg GG=${{ matrix.version }}
+        shell: bash
+        run: make test-gg GG=${{ matrix.version }} 2>&1 | tee test.log
+      - name: Show failed tests in the summary
+        if: failure()
+        run: python scripts/failed_tests.py test.log
 
   # Образ собирается и запускается так же, как у пользователя: миграции, создание администратора, запуск от appuser,
   # затем перезапуск на том же томе.

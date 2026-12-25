@@ -25,9 +25,21 @@ class MalformedRequestTests(TestCase):
         DBPaginationSettings.objects.get_or_create(size=10)
         self.client.post("/login/", {"identifier": "boss", "password": PASSWORD, "session_duration": "1"})
 
-        refused = psycopg2.OperationalError("соединение отклонено")
-        for target in ("db_statistics.views.pool._connect_to_any_address", "db_statistics.views.administration._rate_limit_exceeded", "db_statistics.views.additional._rate_limit_exceeded"):
-            patcher = mock.patch(target, side_effect=refused if target.endswith("address") else None, return_value=False)
+        def refuse(*_args, **_kwargs):
+            # Новое исключение каждый раз: у общего след вызовов рос бы с каждым запросом, и журнал занимал сотни тысяч строк.
+            raise psycopg2.OperationalError("соединение отклонено")
+
+        views = "db_statistics.views"
+        replacements = {
+            f"{views}.pool._connect_to_any_address": {"side_effect": refuse},
+            f"{views}.administration._rate_limit_exceeded": {"return_value": False},
+            f"{views}.additional._rate_limit_exceeded": {"return_value": False},
+            # Настоящая фоновая задача работала бы с базой одновременно со следующими тестами.
+            f"{views}.reports._submit_report_job": {},
+            f"{views}.administration._submit_maintenance_job": {},
+        }
+        for target, options in replacements.items():
+            patcher = mock.patch(target, **options)
             patcher.start()
             self.addCleanup(patcher.stop)
 
