@@ -62,8 +62,6 @@ class DBUserAdminForm(forms.ModelForm):
         password1 = self.cleaned_data.get("password1")
         if password1:
             user.set_password(password1)
-            user.failed_login_attempts = 0
-            user.lockout_until = None
         if commit:
             user.save()
             self.save_m2m()
@@ -82,6 +80,12 @@ class DBUserAdmin(BaseAdmin):
     search_help_text = "Поиск по: логин, почта"
     fields = ("login", "email", "role", "is_active", "password1", "password2", "is_staff", "is_superuser", "connections", "groups", "user_permissions", "created", "updated")
     filter_horizontal = ("connections", "groups", "user_permissions")
+
+    def save_model(self, request, obj, form, change):
+        """Новый пароль снимает блокировку входа."""
+        super().save_model(request, obj, form, change)
+        if form.cleaned_data.get("password1"):
+            obj.login_attempts.all().delete()
 
     @admin.display(description="Количество подключений")
     def count_column(self, obj):
@@ -116,6 +120,16 @@ class DBConnectionAdmin(CreatedByAppMixin, BaseAdmin):
     search_help_text = "Поиск по: названию, хосту, базе данных, пользователю БД, логину пользователя DB STAT"
     fields = ("name", "host", "port", "database", "username", "db_type", "created_user", "users_logins", "is_active", "created", "updated")
     readonly_fields = BaseAdmin.readonly_fields + ("name", "host", "port", "database", "username", "db_type", "created_user", "users_logins")
+
+    def get_readonly_fields(self, request, obj=None):
+        """Суперпользователь может передать подключение другому: редактировать и удалять его умеет только создатель."""
+        return tuple(field for field in self.readonly_fields if field != "created_user" or not request.user.is_superuser)
+
+    def save_model(self, request, obj, form, change):
+        """Новый создатель сразу получает доступ: иначе он не увидел бы подключение, которым управляет."""
+        super().save_model(request, obj, form, change)
+        if "created_user" in form.changed_data and obj.created_user:
+            obj.dbuser_set.add(obj.created_user)
 
     def get_queryset(self, request):
         """Предзагружает назначенных пользователей для списка подключений"""

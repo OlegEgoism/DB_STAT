@@ -2,6 +2,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -74,6 +75,7 @@ MIDDLEWARE = [
     "db_statistics.middleware.HealthCheckMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    "db_statistics.middleware.CompressionMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.locale.LocaleMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -161,8 +163,19 @@ DB_NOT_RESPONDING_PAUSE_SECONDS = 15
 DB_BACKGROUND_LOCK_TIMEOUT_MS = int(os.getenv("DB_BACKGROUND_LOCK_TIMEOUT_MS", "30000"))
 DB_BACKGROUND_STATEMENT_TIMEOUT_MS = int(os.getenv("DB_BACKGROUND_STATEMENT_TIMEOUT_MS", "600000"))
 
+# Таблицу больше этого размера «Распределение» не читает целиком, а показывает оценку; точный подсчёт идёт в фоне.
+DISTRIBUTION_EXACT_COUNT_MAX_BYTES = 512 * 1024 * 1024
+
 # Сколько дней хранить готовые PDF-отчёты; 0 — не удалять (см. db_statistics/cleanup.py).
 REPORT_RETENTION_DAYS = int(os.getenv("REPORT_RETENTION_DAYS", "90"))
+
+# История показателей и уведомления (db_statistics/metrics.py). Интервал 0 выключает сбор.
+METRICS_INTERVAL_SECONDS = max(int(os.getenv("METRICS_INTERVAL_SECONDS", "300")), 0)
+METRICS_RETENTION_DAYS = min(max(int(os.getenv("METRICS_RETENTION_DAYS", "30")), 1), 3650)
+# Сюда отправляются сообщения о критических событиях: {"text": "..."}. Пусто — не отправлять.
+ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "").strip()
+if ALERT_WEBHOOK_URL and (not ALERT_WEBHOOK_URL.startswith(("https://", "http://")) or any(char.isspace() for char in ALERT_WEBHOOK_URL)):
+    raise ImproperlyConfigured("ALERT_WEBHOOK_URL должен начинаться с https:// или http:// и не содержать пробелов")
 
 ADMIN_ROLE = "Администратор"
 
@@ -176,9 +189,18 @@ MIN_SESSION_DURATION_SECONDS = MIN_SESSION_DURATION_MINUTES * 60
 MAX_SESSION_DURATION_SECONDS = MAX_SESSION_DURATION_HOURS * 60 * 60
 SESSION_EXPIRES_AT_KEY = "session_expires_at"
 
-# После этого числа подряд неверных попыток ввода пароля вход для пользователя
-# блокируется на LOGIN_LOCKOUT_SECONDS.
+# Вход в Django admin не выбирает длительность сессии, поэтому для него действует это значение, а не 14 дней Django.
+SESSION_COOKIE_AGE = DEFAULT_SESSION_DURATION_HOURS * 60 * 60
+
+# После этого числа подряд неверных попыток ввода пароля вход пользователя с этого адреса
+# блокируется на LOGIN_LOCKOUT_SECONDS. Второй предел общий для всех адресов: от распределённого подбора.
 LOGIN_MAX_FAILED_ATTEMPTS = 5
+LOGIN_MAX_FAILED_ATTEMPTS_ALL_CLIENTS = 50
+# Заголовок с адресом клиента, если приложение стоит за обратным прокси, например X-Forwarded-For.
+# Прокси обязан дописывать или заменять этот заголовок сам, иначе клиент подставит в него любой адрес.
+CLIENT_ADDRESS_HEADER = os.getenv("CLIENT_ADDRESS_HEADER", "").strip().upper().replace("-", "_")
+if CLIENT_ADDRESS_HEADER:
+    CLIENT_ADDRESS_HEADER = "HTTP_" + CLIENT_ADDRESS_HEADER
 LOGIN_LOCKOUT_SECONDS = 5 * 60
 
 # Ограничение частоты (см. views.auth._rate_limit_exceeded) для действий,
@@ -193,23 +215,52 @@ RATE_LIMIT_MAINTENANCE_OPERATION_WINDOW_SECONDS = 60
 LOCALHOST_NAMES = {"localhost", "::1"}
 LOCALHOST_DB_HOST = os.getenv("LOCALHOST_DB_HOST", "127.0.0.1").strip() or "127.0.0.1"
 
-SIDEBAR_TAB_IDS = ["database-overview", "segments", "databases", "tables", "views", "functions", "temp-tables", "toast-tables", "distribution", "queries", "sessions", "locks", "transactions", "memory", "users", "groups", "maintenance", "favorites", "audit", "settings"]
+SIDEBAR_TAB_IDS = [
+    "database-overview",
+    "health",
+    "segments",
+    "resources",
+    "databases",
+    "tables",
+    "indexes",
+    "views",
+    "functions",
+    "temp-tables",
+    "toast-tables",
+    "distribution",
+    "queries",
+    "statements",
+    "sessions",
+    "locks",
+    "transactions",
+    "memory",
+    "users",
+    "groups",
+    "maintenance",
+    "favorites",
+    "audit",
+    "settings",
+]
 SIDEBAR_SECTION_IDS = ["infrastructure", "data", "performance", "administration", "additional"]
 FIXED_SIDEBAR_TAB_IDS = {"settings"}
 # Вкладки, добавленные позже других: у пользователей с уже сохранёнными настройками они
 # показываются один раз автоматически (см. known_tabs в views/sidebar.py).
-SIDEBAR_TABS_ADDED_LATER = {"toast-tables"}
+SIDEBAR_TABS_ADDED_LATER = {"toast-tables", "health", "resources", "indexes", "statements"}
 SIDEBAR_TAB_LABELS = {
     "database-overview": "База данных",
+    "health": "Состояние сервера",
     "segments": "Сегменты",
+    "resources": "Ресурсы",
     "databases": "Схемы",
     "tables": "Таблицы",
+    "indexes": "Индексы",
     "views": "Представления",
     "functions": "Функции",
     "temp-tables": "Временные таблицы",
     "toast-tables": "TOAST-таблицы",
     "distribution": "Распределение",
     "queries": "Активные запросы",
+    "statements": "Тяжёлые запросы",
     "sessions": "Сессии",
     "locks": "Блокировки",
     "transactions": "Транзакции",
@@ -236,6 +287,7 @@ PAGINATION_PAGE_SIZE_OPTIONS = (10, 20, 50)
 # получают 0 обновлённых строк и выходят. WAL-режим SQLite (см. apps.py)
 # снижает вероятность "database is locked" при таких конкурентных обновлениях.
 MAINTENANCE_JOB_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="db-stat-vacuum")
+DISTRIBUTION_JOB_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="db-stat-count")
 # Формирование PDF-отчётов — отдельный пул: длинный отчёт не должен задерживать
 # VACUUM/ANALYZE в очереди обслуживания, и наоборот.
 REPORT_JOB_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="db-stat-report")

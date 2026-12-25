@@ -1,7 +1,8 @@
-"""Проверка живости и доступ к API только с действующей сессией приложения."""
+"""Проверка живости, сжатие ответов и доступ к API только с действующей сессией приложения."""
 
 from django.conf import settings
 from django.http import JsonResponse
+from django.middleware.gzip import GZipMiddleware
 
 from db_statistics.views.auth import _current_db_user
 
@@ -18,6 +19,13 @@ class HealthCheckMiddleware:
 
     def __call__(self, request):
         return JsonResponse({"status": "ok"}) if request.path_info == "/healthz/" else self.get_response(request)
+
+
+class CompressionMiddleware(GZipMiddleware):
+    """Сжимает страницы и JSON. PDF уже сжат, а сжатие потока убрало бы его размер, и браузер не показал бы ход загрузки."""
+
+    def process_response(self, request, response):
+        return response if response.streaming else super().process_response(request, response)
 
 
 class SessionRequiredMiddleware:

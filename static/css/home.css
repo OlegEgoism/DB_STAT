@@ -17,7 +17,7 @@
 
     --text-primary: #1a2332;
     --text-secondary: #4a5568;
-    --text-muted: #8a9bb0;
+    --text-muted: #5f7085;
 
     --accent-blue: #4f8cff;
     --accent-purple: #8b5cf6;
@@ -83,6 +83,7 @@ html[data-theme="gray"] {
     --shadow-card: 0 2px 12px rgba(30, 41, 59, 0.07);
     --shadow-card-hover: 0 4px 24px rgba(30, 41, 59, 0.11);
     --shadow-glow: 0 8px 32px rgba(30, 41, 59, 0.08);
+    --text-muted: #56657a;
 }
 
 html[data-theme="blue"] {
@@ -103,7 +104,7 @@ html[data-theme="blue"] {
     --control-border: #b8d3e4;
     --text-primary: #173247;
     --text-secondary: #3e6077;
-    --text-muted: #718da1;
+    --text-muted: #4d6779;
     --accent-blue: #287fbd;
     --glow-blue: rgba(40, 127, 189, 0.14);
     --shadow-card: 0 2px 12px rgba(28, 83, 120, 0.07);
@@ -129,7 +130,7 @@ html[data-theme="brown"] {
     --control-border: #d2beaa;
     --text-primary: #402f25;
     --text-secondary: #6b5040;
-    --text-muted: #927869;
+    --text-muted: #755d4f;
     --accent-blue: #9a6542;
     --accent-purple: #8c617c;
     --glow-blue: rgba(154, 101, 66, 0.14);
@@ -156,7 +157,7 @@ html[data-theme="green"] {
     --control-border: #b8d4c2;
     --text-primary: #193b29;
     --text-secondary: #426753;
-    --text-muted: #73917f;
+    --text-muted: #4e6b59;
     --accent-blue: #27865a;
     --accent-purple: #7471a8;
     --glow-blue: rgba(39, 134, 90, 0.14);
@@ -1715,15 +1716,15 @@ body {
 }
 
 .maintenance-heatmap-cell.success {
-    background: var(--accent-green);
+    background: #15803d;
 }
 
 .maintenance-heatmap-cell.warning {
-    background: var(--accent-yellow);
+    background: #b45309;
 }
 
 .maintenance-heatmap-cell.danger {
-    background: var(--accent-red);
+    background: #b91c1c;
 }
 
 .maintenance-heatmap-cell span {
@@ -1735,7 +1736,6 @@ body {
 
 .maintenance-heatmap-cell small {
     display: block;
-    opacity: 0.88;
     margin-top: 2px;
 }
 
@@ -3268,12 +3268,6 @@ body {
     overflow-wrap: anywhere;
 }
 
-/* На телефоне колонки не сжимаются до нечитаемых: страница прокручивается вбок. */
-@media (max-width: 768px) {
-    .page .table-responsive > .table:has(th:nth-child(5)) {
-        min-width: 760px;
-    }
-}
 
 .page .table-responsive thead th {
     position: sticky;
@@ -4286,4 +4280,89 @@ html[data-theme="dark"] .bg-effects .orb { opacity: 0.16; }
 @media (max-width: 480px) {
     .theme-option { grid-template-columns: 60px minmax(0, 1fr) 20px; }
     .theme-option__preview { width: 60px; }
+}
+
+/* На телефоне колонки не сжимаются до нечитаемых: вбок прокручивается сама таблица, а не вся страница. */
+@media (max-width: 768px) {
+    .page .table-responsive {
+        overflow-x: auto;
+    }
+
+    .page .table-responsive > .table:has(th:nth-child(5)) {
+        min-width: 760px;
+    }
+}
+
+/* Запрос в ячейке показан одной строкой, целиком — в окне по щелчку. */
+.sql-cell {
+    max-width: 360px;
+}
+
+.sql-preview {
+    display: block;
+    width: 100%;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    background: none;
+    color: var(--text-muted);
+    font-size: 12px;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
+}
+
+.sql-preview:hover,
+.sql-preview:focus-visible {
+    color: var(--accent-blue);
+    text-decoration: underline;
+}
+
+.sql-view-text {
+    padding: 12px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: var(--surface-soft);
+    color: var(--text-primary);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.sql-view-text--short {
+    max-height: 140px;
+    overflow: auto;
+}
+
+/* Кнопки действий в тёмной теме: стандартные цвета Bootstrap на тёмном фоне плохо читаются. */
+html[data-theme="dark"] .btn-outline-primary { --bs-btn-color: #7fb0ff; --bs-btn-border-color: #7fb0ff; }
+html[data-theme="dark"] .btn-outline-danger { --bs-btn-color: #ff8a8a; --bs-btn-border-color: #ff8a8a; }
+html[data-theme="dark"] .btn-outline-success { --bs-btn-color: #5dd39e; --bs-btn-border-color: #5dd39e; }
+html[data-theme="dark"] .btn-outline-secondary { --bs-btn-color: #b6c2d2; --bs-btn-border-color: #7c8ba0; }
+
+.btn-outline-info { --bs-btn-color: #0e7490; --bs-btn-border-color: #0e7490; }
+.btn-outline-warning { --bs-btn-color: #a16207; --bs-btn-border-color: #a16207; }
+html[data-theme="dark"] .btn-outline-info { --bs-btn-color: #67d5ea; --bs-btn-border-color: #67d5ea; }
+html[data-theme="dark"] .btn-outline-warning { --bs-btn-color: #f3c04b; --bs-btn-border-color: #f3c04b; }
+
+.live-updated-at {
+    font-size: 12px;
+}
+
+.health-charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 18px;
+}
+
+.health-chart strong {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 12px;
+}
+
+.health-chart-canvas {
+    position: relative;
+    height: 180px;
 }

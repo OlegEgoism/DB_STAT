@@ -9,6 +9,7 @@
 
 import errno
 import functools
+import logging
 import os
 import tempfile
 import time
@@ -19,6 +20,9 @@ if os.name == "nt":
 else:
     import fcntl
 
+logger = logging.getLogger(__name__)
+# Сколько ждать блокировку, занятую другим процессом.
+LOCK_WAIT_SECONDS = 1
 LOCK_DIR = os.path.join(tempfile.gettempdir(), "db-stat-job-locks")
 
 
@@ -38,28 +42,24 @@ def _open_lock(job_id):
         handle.close()
 
 
-def _acquire_lock(handle, *, blocking):
+def _acquire_lock(handle):
+    """Берёт блокировку без ожидания; False — она занята."""
     if os.name != "nt":
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False
         return True
 
-    # LK_LOCK gives up after ten attempts; retry LK_NBLCK ourselves to preserve
-    # flock's indefinite blocking behavior. Every handle must lock the same byte.
-    while True:
-        handle.seek(0)
-        try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError as exc:
-            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
-                raise
-            if not blocking:
-                return False
-            time.sleep(0.05)
-        else:
-            return True
+    # Every handle must lock the same byte.
+    handle.seek(0)
+    try:
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError as exc:
+        if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+            raise
+        return False
+    return True
 
 
 def _release_lock(handle):
@@ -75,12 +75,18 @@ def with_job_lock(function):
 
     Блокировка берётся до захвата задачи в базе, поэтому sweep в другом процессе
     не примет задачу за осиротевшую в промежутке между захватом и стартом.
+    Если её держит другой процесс, задачу выполняет он: ждать его значило бы занять поток впустую.
+    Короткое ожидание нужно, потому что проверка job_owner_alive тоже берёт блокировку, но на мгновение.
     """
 
     @functools.wraps(function)
     def wrapper(job_id, *args, **kwargs):
         with _open_lock(job_id) as handle:
-            _acquire_lock(handle, blocking=True)
+            deadline = time.monotonic() + LOCK_WAIT_SECONDS
+            while not _acquire_lock(handle):
+                if time.monotonic() > deadline:
+                    return None
+                time.sleep(0.05)
             try:
                 return function(job_id, *args, **kwargs)
             finally:
@@ -92,7 +98,29 @@ def with_job_lock(function):
 def job_owner_alive(job_id):
     """True, если блокировку задачи держит живой процесс; False — владельца нет."""
     with _open_lock(job_id) as handle:
-        if not _acquire_lock(handle, blocking=False):
+        if not _acquire_lock(handle):
             return True
         _release_lock(handle)
         return False
+
+
+_submitted_jobs = set()
+
+
+def submit_job(executor, function, job_id):
+    """Ставит задачу в пул потоков один раз: очередь проверяется каждую минуту, а задача может долго ждать поток.
+
+    Результат Future никто не ждёт, поэтому ошибка до начала задачи пишется в журнал здесь. Задача остаётся
+    в очереди, и её подхватит следующая проверка (job_recovery.py).
+    """
+    job_id = str(job_id)
+    if job_id in _submitted_jobs:
+        return
+    _submitted_jobs.add(job_id)
+
+    def finish(future):
+        _submitted_jobs.discard(job_id)
+        if not future.cancelled() and future.exception():
+            logger.error("Фоновая задача %s прервана ошибкой", job_id, exc_info=future.exception())
+
+    executor.submit(function, job_id).add_done_callback(finish)

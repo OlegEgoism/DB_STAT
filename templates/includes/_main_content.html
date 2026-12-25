@@ -65,6 +65,9 @@
                     <i class="fas fa-plug"></i>
                 </button>
                 {% if user_can_manage_connections %}
+                    <button class="btn-conn d-none" id="connectionAccessBtn" title="Доступ к подключению" aria-label="Доступ к подключению">
+                        <i class="fas fa-user-lock"></i>
+                    </button>
                     <button class="btn-conn d-none" id="connectionEditBtn" title="Редактировать подключение">
                         <i class="fas fa-pen"></i>
                     </button>
@@ -108,6 +111,7 @@
                         </div>
                     </div>
                 </div>
+                {% if db_user.is_staff %}<a class="btn-conn" href="{% url 'admin:index' %}" target="_blank" rel="noopener" title="Пользователи и доступы (Django admin)" aria-label="Пользователи и доступы (Django admin)"><i class="fas fa-users-cog" aria-hidden="true"></i></a>{% endif %}
                 <form method="post" action="{% url 'logout' %}" id="logoutForm">
                     {% csrf_token %}
                     <button type="submit" class="btn-conn" title="Выйти">
@@ -149,15 +153,19 @@
                 </a>
                 <div class="home-tabs-grid">
                     <div class="home-tab-card"><i class="fas fa-chart-pie"></i><strong>База данных</strong><span>Основные параметры БД, слоты подключений, активность транзакций, доля попаданий в кэш, пользователи и группы.</span></div>
+                    <div class="home-tab-card"><i class="fas fa-heartbeat"></i><strong>Состояние сервера</strong><span>Проверки сервера, история показателей и события о проблемах.</span></div>
                     <div class="home-tab-card"><i class="fas fa-server"></i><strong>Сегменты</strong><span>Состояние и конфигурация сегментов Greenplum/Greengage.</span></div>
+                    <div class="home-tab-card"><i class="fas fa-tachometer-alt"></i><strong>Ресурсы</strong><span>Очереди ресурсов, spill-файлы и раздутые таблицы Greenplum/Greengage.</span></div>
                     <div class="home-tab-card"><i class="fas fa-database"></i><strong>Схемы</strong><span>Список схем, владельцы, количество таблиц и распределение размера.</span></div>
                     <div class="home-tab-card"><i class="fas fa-table"></i><strong>Таблицы</strong><span>Размеры таблиц, индексы, количество строк и сортировка по метрикам.</span></div>
+                    <div class="home-tab-card"><i class="fas fa-sort-amount-down"></i><strong>Индексы</strong><span>Размер и использование индексов, повторы и неисправные индексы.</span></div>
                     <div class="home-tab-card"><i class="fas fa-eye"></i><strong>Представления</strong><span>Обычные и материализованные представления, их размеры и строки.</span></div>
                     <div class="home-tab-card"><i class="fas fa-code"></i><strong>Функции</strong><span>Список функций базы данных, возвращаемые типы и аргументы.</span></div>
                     <div class="home-tab-card"><i class="fas fa-clock"></i><strong>Временные таблицы</strong><span>Активные временные таблицы и занимаемый ими объём.</span></div>
                     <div class="home-tab-card"><i class="fas fa-box-open"></i><strong>TOAST-таблицы</strong><span>Объём вынесенных больших значений (TEXT, JSONB, BYTEA), доля TOAST и мёртвые версии строк.</span></div>
                     <div class="home-tab-card"><i class="fas fa-arrows-alt-h"></i><strong>Распределение</strong><span>Анализ распределения строк по сегментам и перекоса данных.</span></div>
                     <div class="home-tab-card"><i class="fas fa-bolt"></i><strong>Запросы</strong><span>Активные запросы с длительностью, SQL и ручным/автообновлением.</span></div>
+                    <div class="home-tab-card"><i class="fas fa-weight-hanging"></i><strong>Тяжёлые запросы</strong><span>Запросы, на которые ушло больше всего времени (pg_stat_statements).</span></div>
                     <div class="home-tab-card"><i class="fas fa-network-wired"></i><strong>Сессии</strong><span>Активные сессии и подключения пользователей: состояние, длительность, запросы.</span></div>
                     <div class="home-tab-card"><i class="fas fa-lock"></i><strong>Блокировки</strong><span>Кто кого блокирует, длительность блокировок и блокирующие SQL.</span></div>
                     <div class="home-tab-card"><i class="fas fa-exchange-alt"></i><strong>Транзакции</strong><span>Простаивающие транзакции, длительность транзакции и простоя.</span></div>
@@ -613,7 +621,7 @@
                     <div class="database-table-toolbar">
                         <div class="search-box">
                             <i class="fas fa-search"></i>
-                            <input type="search" id="schemaSearchInput" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema...{% else %}Поиск по схеме...{% endif %}" autocomplete="off">
+                            <input type="search" id="schemaSearchInput" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by schema{% else %}Поиск по схеме{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema...{% else %}Поиск по схеме...{% endif %}" autocomplete="off">
                         </div>
                         <div class="search-box filter-select-box"><i class="fas fa-star" aria-hidden="true"></i><select id="schemaFavoritesFilter" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Record filter{% else %}Фильтр записей{% endif %}"><option value="">{% if CURRENT_LANGUAGE == 'en' %}All records{% else %}Все записи{% endif %}</option><option value="favorites">{% if CURRENT_LANGUAGE == 'en' %}Favorites only{% else %}Только избранные{% endif %}</option></select></div>
                     </div>
@@ -686,7 +694,7 @@
             <div class="database-table-toolbar">
                 <div class="search-box">
                     <i class="fas fa-search"></i>
-                    <input type="search" id="tableSearchInput" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or table...{% else %}Поиск по схеме или таблице...{% endif %}" autocomplete="off">
+                    <input type="search" id="tableSearchInput" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or table{% else %}Поиск по схеме или таблице{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or table...{% else %}Поиск по схеме или таблице...{% endif %}" autocomplete="off">
                 </div>
                 <div class="search-box filter-select-box"><i class="fas fa-star" aria-hidden="true"></i><select id="tableFavoritesFilter" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Record filter{% else %}Фильтр записей{% endif %}"><option value="">{% if CURRENT_LANGUAGE == 'en' %}All records{% else %}Все записи{% endif %}</option><option value="favorites">{% if CURRENT_LANGUAGE == 'en' %}Favorites only{% else %}Только избранные{% endif %}</option></select></div>
             </div>
@@ -771,7 +779,7 @@
             <div class="database-table-toolbar">
                 <div class="search-box">
                     <i class="fas fa-search"></i>
-                    <input type="search" id="viewSearchInput" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or view...{% else %}Поиск по схеме или представлению...{% endif %}" autocomplete="off">
+                    <input type="search" id="viewSearchInput" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or view{% else %}Поиск по схеме или представлению{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or view...{% else %}Поиск по схеме или представлению...{% endif %}" autocomplete="off">
                 </div>
                 <div class="toolbar-filter-group">
                     <div class="search-box filter-select-box filter-select-box--wide">
@@ -862,7 +870,7 @@
             <div class="database-table-toolbar">
                 <div class="search-box">
                     <i class="fas fa-search"></i>
-                    <input type="search" id="functionSearchInput" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search function data...{% else %}Поиск по данным функции...{% endif %}" autocomplete="off">
+                    <input type="search" id="functionSearchInput" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search function data{% else %}Поиск по данным функции{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search function data...{% else %}Поиск по данным функции...{% endif %}" autocomplete="off">
                 </div>
                 <div class="search-box filter-select-box"><i class="fas fa-star" aria-hidden="true"></i><select id="functionFavoritesFilter" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Record filter{% else %}Фильтр записей{% endif %}"><option value="">{% if CURRENT_LANGUAGE == 'en' %}All records{% else %}Все записи{% endif %}</option><option value="favorites">{% if CURRENT_LANGUAGE == 'en' %}Favorites only{% else %}Только избранные{% endif %}</option></select></div>
             </div>
@@ -907,7 +915,7 @@
                         <div class="distribution-table-picker" id="distributionTablePicker">
                             <div class="search-box search-box-wide distribution-table-picker-input">
                                 <i class="fas fa-search" aria-hidden="true"></i>
-                                <input id="distributionTableSelect" type="search" role="combobox" aria-autocomplete="list" aria-controls="distributionTableOptions" aria-expanded="false" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Select a saved connection to load tables{% else %}Выберите сохранённое подключение для загрузки таблиц{% endif %}" autocomplete="off">
+                                <input id="distributionTableSelect" type="search" role="combobox" aria-autocomplete="list" aria-controls="distributionTableOptions" aria-expanded="false" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Select a saved connection to load tables{% else %}Выберите сохранённое подключение для загрузки таблиц{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Select a saved connection to load tables{% else %}Выберите сохранённое подключение для загрузки таблиц{% endif %}" autocomplete="off">
                                 <button class="distribution-picker-toggle" id="distributionTableToggle" type="button" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Show table list{% else %}Показать список таблиц{% endif %}" tabindex="-1">
                                     <i class="fas fa-chevron-down" aria-hidden="true"></i>
                                 </button>
@@ -952,6 +960,10 @@
                     <div class="card-header">
                         <span><i class="fas fa-chart-bar"></i> Распределение строк по сегментам</span>
                         <span class="card-meta" id="distributionSelectedTableName" data-i18n-skip>Выберите таблицу</span>
+                    </div>
+                    <div class="alert alert-warning m-3 mb-0 d-flex flex-wrap align-items-center gap-2 d-none" id="distributionEstimateNotice" role="status">
+                        <span class="flex-grow-1" id="distributionEstimateText">Таблица большая, поэтому показана оценка: число строк из ANALYZE разделено по размеру данных на сегментах</span>
+                        <button class="btn btn-sm btn-outline-secondary" type="button" id="distributionCountBtn">Посчитать точно</button>
                     </div>
                     <div class="card-body">
                         <div class="chart-container">
@@ -998,6 +1010,151 @@
     <!-- ============================================================ -->
     <!-- PAGE: TEMP TABLES -->
     <!-- ============================================================ -->
+    <div class="page" id="page-health">
+        <div class="glass-card mb-3">
+            <div class="card-header">
+                <span><i class="fas fa-heartbeat"></i> Проверки сервера</span>
+                <button class="btn-conn primary" type="button" id="healthRefreshBtn"><i class="fas fa-sync-alt"></i> Обновить</button>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm">
+                        <thead><tr><th>Состояние</th><th>Проверка</th><th>Значение</th><th>Подробности</th></tr></thead>
+                        <tbody id="healthChecksTableBody" data-i18n-skip><tr><td colspan="4" class="text-muted" data-i18n>Выберите подключение</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="glass-card mb-3">
+            <div class="card-header">
+                <span><i class="fas fa-chart-line"></i> История показателей</span>
+                <div class="search-box filter-select-box"><i class="fas fa-calendar" aria-hidden="true"></i><select id="healthHistoryRange" aria-label="Период"><option value="24">Сутки</option><option value="168">Неделя</option><option value="720">Месяц</option></select></div>
+            </div>
+            <div class="card-body">
+                <p class="text-muted small" id="healthHistoryNote"></p>
+                <div class="health-charts">
+                    <div class="health-chart"><strong>Подключения и активные запросы</strong><div class="health-chart-canvas"><canvas id="healthConnectionsChart" role="img" aria-label="Подключения и активные запросы"></canvas></div></div>
+                    <div class="health-chart"><strong>Транзакций в секунду</strong><div class="health-chart-canvas"><canvas id="healthTpsChart" role="img" aria-label="Транзакций в секунду"></canvas></div></div>
+                    <div class="health-chart"><strong>Попадание в кэш, %</strong><div class="health-chart-canvas"><canvas id="healthCacheChart" role="img" aria-label="Попадание в кэш, %"></canvas></div></div>
+                    <div class="health-chart"><strong>Размер базы, ГБ</strong><div class="health-chart-canvas"><canvas id="healthSizeChart" role="img" aria-label="Размер базы, ГБ"></canvas></div></div>
+                </div>
+            </div>
+        </div>
+        <div class="glass-card mb-3">
+            <div class="card-header">
+                <span><i class="fas fa-bell"></i> События</span>
+                
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm">
+                        <thead><tr><th>Уровень</th><th>Проверка</th><th>Описание</th><th>Начало</th><th>Окончание</th></tr></thead>
+                        <tbody id="healthEventsTableBody" data-i18n-skip><tr><td colspan="5" class="text-muted" data-i18n>Выберите подключение</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="page" id="page-resources">
+        <div class="glass-card mb-3">
+            <div class="card-header">
+                <span><i class="fas fa-tachometer-alt"></i> Очереди и группы ресурсов</span>
+                <span class="card-meta" id="resourceManager">Нет данных</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm">
+                        <thead><tr><th>Название</th><th>Выполняется</th><th>Предел</th><th>Ждут</th><th>Память занята</th><th>Предел памяти</th></tr></thead>
+                        <tbody id="resourceLimitsTableBody" data-i18n-skip><tr><td colspan="6" class="text-muted" data-i18n>Выберите подключение</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="glass-card mb-3">
+            <div class="card-header">
+                <span><i class="fas fa-hdd"></i> Spill-файлы: запросы, которым не хватило памяти</span>
+                
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm">
+                        <thead><tr><th>PID</th><th>Пользователь</th><th>База</th><th>Размер</th><th>Файлов</th><th>SQL</th></tr></thead>
+                        <tbody id="resourceSpillTableBody" data-i18n-skip><tr><td colspan="6" class="text-muted" data-i18n>Выберите подключение</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="glass-card mb-3">
+            <div class="card-header">
+                <span><i class="fas fa-expand-arrows-alt"></i> Раздутые таблицы</span>
+                
+            </div>
+            <p class="text-muted small px-3 pt-2 mb-0">Оценка gp_toolkit по последнему ANALYZE. Место возвращает VACUUM FULL, но на время работы он блокирует таблицу.</p>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm">
+                        <thead><tr><th>Схема</th><th>Таблица</th><th>Размер</th><th>Ожидаемый размер</th><th>Во сколько раз больше</th></tr></thead>
+                        <tbody id="resourceBloatTableBody" data-i18n-skip><tr><td colspan="5" class="text-muted" data-i18n>Выберите подключение</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="page" id="page-indexes">
+        <div class="glass-card mb-3">
+            <div class="card-header">
+                <span><i class="fas fa-sort-amount-down"></i> Индексы</span>
+                <span class="card-meta" id="indexesCount">Нет данных</span>
+            </div>
+            <div class="database-table-toolbar">
+                <div class="search-box"><i class="fas fa-search" aria-hidden="true"></i><input type="search" id="indexSearchInput" aria-label="Поиск по схеме, таблице или индексу" placeholder="Поиск по схеме, таблице или индексу..." autocomplete="off"></div>
+                <div class="search-box filter-select-box"><i class="fas fa-filter" aria-hidden="true"></i><select id="indexKindFilter" aria-label="Какие индексы показать"><option value="">Все индексы</option><option value="unused">Не используются</option><option value="duplicate">Повторы</option><option value="invalid">Неисправные</option></select></div>
+            </div>
+            <p class="text-muted small px-3 pt-2 mb-0"><span id="indexStatisticsSince"></span> Перед удалением проверьте, что индекс не нужен редким задачам, например отчёту за месяц, и запросам на репликах: их чтения здесь не видны.</p>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm">
+                        <thead><tr><th><button class="table-sort-btn" type="button" data-index-sort="schema_name">Схема <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-index-sort="table_name">Таблица <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-index-sort="index_name">Индекс <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-index-sort="size_bytes">Размер <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-index-sort="scans">Чтений <i class="fas fa-sort"></i></button></th><th>Замечания</th></tr></thead>
+                        <tbody id="indexesTableBody" data-i18n-skip><tr><td colspan="6" class="text-muted" data-i18n>Выберите подключение</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="table-pagination">
+                <button class="btn-conn secondary" type="button" id="indexPrevPageBtn"><i class="fas fa-chevron-left"></i> Назад</button>
+                <span id="indexPaginationInfo">Страница 1 из 1</span>
+                <button class="btn-conn secondary" type="button" id="indexNextPageBtn">Далее <i class="fas fa-chevron-right"></i></button>
+            </div>
+        </div>
+    </div>
+
+    <div class="page" id="page-statements">
+        <div class="glass-card mb-3">
+            <div class="card-header">
+                <span><i class="fas fa-weight-hanging"></i> Тяжёлые запросы</span>
+                <span class="card-meta" id="statementsCount">Нет данных</span>
+            </div>
+            <div class="alert alert-info m-3 mb-0 d-none" id="statementsNotice" role="status"></div>
+            <div class="database-table-toolbar">
+                <div class="search-box"><i class="fas fa-search" aria-hidden="true"></i><input type="search" id="statementSearchInput" aria-label="Поиск по тексту запроса" placeholder="Поиск по тексту запроса..." autocomplete="off"></div>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm">
+                        <thead><tr><th><button class="table-sort-btn" type="button" data-statement-sort="total_ms">Всего времени <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-statement-sort="mean_ms">В среднем <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-statement-sort="calls">Вызовов <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-statement-sort="row_count">Строк <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-statement-sort="hit_percent">Из кэша <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-statement-sort="temp_bytes">Временные файлы <i class="fas fa-sort"></i></button></th><th><button class="table-sort-btn" type="button" data-statement-sort="username">Пользователь <i class="fas fa-sort"></i></button></th><th>SQL</th></tr></thead>
+                        <tbody id="statementsTableBody" data-i18n-skip><tr><td colspan="8" class="text-muted" data-i18n>Выберите подключение</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="table-pagination">
+                <button class="btn-conn secondary" type="button" id="statementPrevPageBtn"><i class="fas fa-chevron-left"></i> Назад</button>
+                <span id="statementPaginationInfo">Страница 1 из 1</span>
+                <button class="btn-conn secondary" type="button" id="statementNextPageBtn">Далее <i class="fas fa-chevron-right"></i></button>
+            </div>
+        </div>
+    </div>
+
     <div class="page" id="page-toast-tables">
         <div class="row g-3">
             <div class="col-12">
@@ -1012,7 +1169,7 @@
                     <div class="database-table-toolbar">
                         <div class="search-box">
                             <i class="fas fa-search"></i>
-                            <input type="search" id="toastTableSearchInput" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema, table or TOAST table...{% else %}Поиск по схеме, таблице или TOAST-таблице...{% endif %}" autocomplete="off">
+                            <input type="search" id="toastTableSearchInput" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by schema, table or TOAST table{% else %}Поиск по схеме, таблице или TOAST-таблице{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema, table or TOAST table...{% else %}Поиск по схеме, таблице или TOAST-таблице...{% endif %}" autocomplete="off">
                         </div>
                         <div class="search-box filter-select-box"><i class="fas fa-star" aria-hidden="true"></i><select id="toastTableFavoritesFilter" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Record filter{% else %}Фильтр записей{% endif %}"><option value="">{% if CURRENT_LANGUAGE == 'en' %}All records{% else %}Все записи{% endif %}</option><option value="favorites">{% if CURRENT_LANGUAGE == 'en' %}Favorites only{% else %}Только избранные{% endif %}</option></select></div>
                     </div>
@@ -1084,7 +1241,7 @@
                     <div class="database-table-toolbar">
                         <div class="search-box">
                             <i class="fas fa-search"></i>
-                            <input type="search" id="tempTableSearchInput" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or table...{% else %}Поиск по схеме или таблице...{% endif %}" autocomplete="off">
+                            <input type="search" id="tempTableSearchInput" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or table{% else %}Поиск по схеме или таблице{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or table...{% else %}Поиск по схеме или таблице...{% endif %}" autocomplete="off">
                         </div>
                     </div>
                     <div class="card-body p-0">
@@ -1152,7 +1309,7 @@
             <div class="database-table-toolbar refresh-toolbar">
                 <label class="refresh-interval-control" for="activeQueriesUserFilter">
                     <span>{% if CURRENT_LANGUAGE == 'en' %}User{% else %}Пользователь{% endif %}</span>
-                    <input id="activeQueriesUserFilter" class="form-control form-control-sm" type="search" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
+                    <input id="activeQueriesUserFilter" class="form-control form-control-sm" type="search" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by user{% else %}Поиск по пользователю{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
                 </label>
                 <label class="refresh-interval-control" for="activeQueriesRefreshInterval">
                     <span>{% if CURRENT_LANGUAGE == 'en' %}Refresh{% else %}Обновление{% endif %}</span>
@@ -1168,6 +1325,7 @@
 
                     </span>
                 </label>
+                <small class="live-updated-at text-muted" data-i18n-skip></small>
                 <button class="btn-conn primary" type="button" id="activeQueriesRefreshBtn">
                     <i class="fas fa-sync-alt"></i> {% if CURRENT_LANGUAGE == 'en' %}Refresh{% else %}Обновить{% endif %}
                 </button>
@@ -1222,7 +1380,7 @@
             <div class="database-table-toolbar refresh-toolbar">
                 <label class="refresh-interval-control" for="activeSessionsUserFilter">
                     <span>{% if CURRENT_LANGUAGE == 'en' %}User{% else %}Пользователь{% endif %}</span>
-                    <input id="activeSessionsUserFilter" class="form-control form-control-sm" type="search" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
+                    <input id="activeSessionsUserFilter" class="form-control form-control-sm" type="search" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by user{% else %}Поиск по пользователю{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
                 </label>
                 <div class="search-box filter-select-box filter-select-box--wide">
                     <i class="fas fa-filter" aria-hidden="true"></i>
@@ -1248,6 +1406,7 @@
 
                     </span>
                 </label>
+                <small class="live-updated-at text-muted" data-i18n-skip></small>
                 <button class="btn-conn primary" type="button" id="activeSessionsRefreshBtn">
                     <i class="fas fa-sync-alt"></i> {% if CURRENT_LANGUAGE == 'en' %}Refresh{% else %}Обновить{% endif %}
                 </button>
@@ -1336,11 +1495,11 @@
             <div class="database-table-toolbar refresh-toolbar">
                 <label class="refresh-interval-control" for="blockingLocksBlockedUserFilter">
                     <span>{% if CURRENT_LANGUAGE == 'en' %}Blocked user{% else %}Заблок. пользователь{% endif %}</span>
-                    <input id="blockingLocksBlockedUserFilter" class="form-control form-control-sm" data-blocking-locks-user-filter type="search" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
+                    <input id="blockingLocksBlockedUserFilter" class="form-control form-control-sm" data-blocking-locks-user-filter type="search" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by user{% else %}Поиск по пользователю{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
                 </label>
                 <label class="refresh-interval-control" for="blockingLocksBlockerUserFilter">
                     <span>{% if CURRENT_LANGUAGE == 'en' %}Blocking user{% else %}Блок. пользователь{% endif %}</span>
-                    <input id="blockingLocksBlockerUserFilter" class="form-control form-control-sm" data-blocking-locks-user-filter type="search" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
+                    <input id="blockingLocksBlockerUserFilter" class="form-control form-control-sm" data-blocking-locks-user-filter type="search" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by user{% else %}Поиск по пользователю{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
                 </label>
                 <label class="refresh-interval-control" for="blockingLocksRefreshInterval">
                     <span>{% if CURRENT_LANGUAGE == 'en' %}Refresh{% else %}Обновление{% endif %}</span>
@@ -1356,6 +1515,7 @@
 
                     </span>
                 </label>
+                <small class="live-updated-at text-muted" data-i18n-skip></small>
                 <button class="btn-conn primary" type="button" id="blockingLocksRefreshBtn">
                     <i class="fas fa-sync-alt"></i> {% if CURRENT_LANGUAGE == 'en' %}Refresh{% else %}Обновить{% endif %}
                 </button>
@@ -1402,7 +1562,7 @@
             <div class="database-table-toolbar refresh-toolbar">
                         <label class="refresh-interval-control" for="idleTransactionsUserFilter">
                             <span>{% if CURRENT_LANGUAGE == 'en' %}User{% else %}Пользователь{% endif %}</span>
-                            <input id="idleTransactionsUserFilter" class="form-control form-control-sm" type="search" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
+                            <input id="idleTransactionsUserFilter" class="form-control form-control-sm" type="search" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by user{% else %}Поиск по пользователю{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
                         </label>
                         <label class="refresh-interval-control" for="idleTransactionsRefreshInterval">
                             <span>{% if CURRENT_LANGUAGE == 'en' %}Refresh{% else %}Обновление{% endif %}</span>
@@ -1418,6 +1578,7 @@
 
                             </span>
                         </label>
+                        <small class="live-updated-at text-muted" data-i18n-skip></small>
                         <button class="btn-conn primary" type="button" id="idleTransactionsRefreshBtn">
                             <i class="fas fa-sync-alt"></i> {% if CURRENT_LANGUAGE == 'en' %}Refresh{% else %}Обновить{% endif %}
                         </button>
@@ -1558,7 +1719,7 @@
             <div class="database-table-toolbar">
                 <div class="search-box">
                     <i class="fas fa-search"></i>
-                    <input type="search" id="usersSearchInput" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
+                    <input type="search" id="usersSearchInput" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by user{% else %}Поиск по пользователю{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by user...{% else %}Поиск по пользователю...{% endif %}" autocomplete="off">
                 </div>
                 <div class="search-box filter-select-box"><i class="fas fa-star" aria-hidden="true"></i><select id="usersFavoritesFilter" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Record filter{% else %}Фильтр записей{% endif %}"><option value="">{% if CURRENT_LANGUAGE == 'en' %}All records{% else %}Все записи{% endif %}</option><option value="favorites">{% if CURRENT_LANGUAGE == 'en' %}Favorites only{% else %}Только избранные{% endif %}</option></select></div>
             </div>
@@ -1654,7 +1815,7 @@
             <div class="database-table-toolbar">
                 <div class="search-box">
                     <i class="fas fa-search"></i>
-                    <input type="search" id="groupsSearchInput" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by group...{% else %}Поиск по группе...{% endif %}" autocomplete="off">
+                    <input type="search" id="groupsSearchInput" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by group{% else %}Поиск по группе{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by group...{% else %}Поиск по группе...{% endif %}" autocomplete="off">
                 </div>
                 <div class="search-box filter-select-box"><i class="fas fa-star" aria-hidden="true"></i><select id="groupsFavoritesFilter" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Record filter{% else %}Фильтр записей{% endif %}"><option value="">{% if CURRENT_LANGUAGE == 'en' %}All records{% else %}Все записи{% endif %}</option><option value="favorites">{% if CURRENT_LANGUAGE == 'en' %}Favorites only{% else %}Только избранные{% endif %}</option></select></div>
             </div>
@@ -1742,7 +1903,7 @@
             <div class="database-table-toolbar">
                 <div class="search-box">
                     <i class="fas fa-search"></i>
-                    <input id="maintenanceSearchInput" type="search" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or table...{% else %}Поиск по схеме или таблице...{% endif %}" autocomplete="off">
+                    <input id="maintenanceSearchInput" type="search" aria-label="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or table{% else %}Поиск по схеме или таблице{% endif %}" placeholder="{% if CURRENT_LANGUAGE == 'en' %}Search by schema or table...{% else %}Поиск по схеме или таблице...{% endif %}" autocomplete="off">
                 </div>
             </div>
             <div class="card-body p-0">

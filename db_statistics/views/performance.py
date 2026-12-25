@@ -36,7 +36,7 @@ def active_queries(request):
     queries = []
     for row in rows:
         duration = row[4]
-        queries.append({"pid": row[0], "username": row[1] or "—", "relation_name": row[2] or "—", "state": row[3] or "—", "duration": _format_duration(duration), "duration_seconds": _duration_seconds(duration), "sql": row[5] or "—"})
+        queries.append({"pid": row[0], "username": row[1] or "—", "relation_name": row[2] or "—", "state": row[3] or "—", "duration": _format_duration(duration), "duration_seconds": _duration_seconds(duration), "sql": row[5] or "—", "token": row[6]})
     return JsonResponse({"ok": True, "queries": queries, "total_count": len(queries), "hidden_sessions": hidden_sessions, "username": username})
 
 
@@ -45,10 +45,10 @@ def cancel_active_query(request):
     """Отменяет только выполняющийся запрос: сессия пользователя остаётся открытой."""
     return _stop_backend(
         request,
-        require_active=True,
+        kind="query",
         cancel_only=True,
         invalid_pid_message="Указан некорректный PID запроса",
-        not_found_message=lambda pid: f"Активный запрос с PID {pid} не найден",
+        not_found_message=lambda pid: f"Запрос с PID {pid} уже завершился: список обновлён",
         failed_message=lambda pid: f"Не удалось отменить запрос с PID {pid}",
         success_message=lambda pid: f"Отмена запроса с PID {pid} отправлена",
         audit_action_type="query_cancel",
@@ -61,9 +61,9 @@ def terminate_active_query(request):
     """Завершает сессию, в которой выполняется активный запрос."""
     return _stop_backend(
         request,
-        require_active=True,
+        kind="query",
         invalid_pid_message="Указан некорректный PID запроса",
-        not_found_message=lambda pid: f"Активный запрос с PID {pid} не найден",
+        not_found_message=lambda pid: f"Запрос с PID {pid} уже завершился: список обновлён",
         failed_message=lambda pid: f"Не удалось завершить сессию с PID {pid}",
         success_message=lambda pid: f"Сессия с PID {pid} завершена",
         audit_action_type="query_terminate",
@@ -90,8 +90,8 @@ def active_sessions(request):
 
     sessions = []
     state_counts = {}
-    user_counts = {}
-    client_counts = {}
+    users = set()
+    clients = set()
     for row in rows:
         session_duration = row[14]
         query_duration = row[15]
@@ -99,8 +99,10 @@ def active_sessions(request):
         row_user = row[1] or "—"
         row_client = str(row[4]) if row[4] else "local"
         state_counts[row_state] = state_counts.get(row_state, 0) + 1
-        user_counts[row_user] = user_counts.get(row_user, 0) + 1
-        client_counts[row_client] = client_counts.get(row_client, 0) + 1
+        # Служебные процессы сервера не подключены к базе: это не пользователи и не клиенты.
+        if row[2]:
+            users.add(row_user)
+            clients.add(row_client)
         sessions.append(
             {
                 "pid": row[0],
@@ -111,7 +113,7 @@ def active_sessions(request):
                 "client_port": row[5] if row[5] is not None else "—",
                 "backend_start": _format_local_datetime(row[6]),
                 "state": row_state,
-                "wait_event": " / ".join([part for part in [row[11], row[12]] if part]) or "—",
+                "wait_event": "Очередь ресурсов" if row[19] else " / ".join([part for part in [row[11], row[12]] if part]) or "—",
                 "backend_type": row[13] or "—",
                 "session_duration": _format_duration(session_duration),
                 "session_duration_seconds": _duration_seconds(session_duration),
@@ -119,6 +121,7 @@ def active_sessions(request):
                 "query_duration_seconds": _duration_seconds(query_duration),
                 "sql": row[16] or "—",
                 "can_terminate": row[17],
+                "token": row[18],
             }
         )
 
@@ -127,8 +130,8 @@ def active_sessions(request):
         "active": state_counts.get("active", 0),
         "idle": state_counts.get("idle", 0),
         "idle_in_transaction": sum(state_counts.get(state_name, 0) for state_name in performance_sql.IDLE_IN_TRANSACTION_STATES),
-        "users": len(user_counts),
-        "clients": len(client_counts),
+        "users": len(users),
+        "clients": len(clients),
         "states": [{"state": key, "count": value} for key, value in sorted(state_counts.items())],
     }
     return JsonResponse({"ok": True, "sessions": sessions, "summary": summary, "total_count": len(sessions), "hidden_sessions": hidden_sessions, "username": username, "state": state})
@@ -139,9 +142,9 @@ def terminate_active_session(request):
     """Завершает пользовательскую сессию базы данных."""
     return _stop_backend(
         request,
-        require_active=False,
+        kind="session",
         invalid_pid_message="Указан некорректный PID сессии",
-        not_found_message=lambda pid: f"Сессия с PID {pid} не найдена",
+        not_found_message=lambda pid: f"Сессия с PID {pid} уже завершилась: список обновлён",
         failed_message=lambda pid: f"Не удалось завершить сессию с PID {pid}",
         success_message=lambda pid: f"Сессия с PID {pid} завершена",
         audit_action_type="session_terminate",
@@ -154,9 +157,9 @@ def terminate_lock_process(request):
     """Завершает заблокированный или блокирующий процесс."""
     return _stop_backend(
         request,
-        require_active=False,
+        kind="lock",
         invalid_pid_message="Указан некорректный PID процесса блокировки",
-        not_found_message=lambda pid: f"Процесс блокировки с PID {pid} не найден",
+        not_found_message=lambda pid: f"Процесс с PID {pid} уже занят другим: список обновлён",
         failed_message=lambda pid: f"Не удалось завершить процесс блокировки с PID {pid}",
         success_message=lambda pid: f"Процесс блокировки с PID {pid} завершён",
         audit_action_type="lock_terminate",
@@ -169,9 +172,9 @@ def terminate_idle_transaction(request):
     """Завершает процесс с простаивающей транзакцией."""
     return _stop_backend(
         request,
-        require_active=False,
+        kind="idle_transaction",
         invalid_pid_message="Указан некорректный PID транзакции",
-        not_found_message=lambda pid: f"Транзакция с PID {pid} не найдена",
+        not_found_message=lambda pid: f"Транзакция с PID {pid} уже завершилась: список обновлён",
         failed_message=lambda pid: f"Не удалось завершить транзакцию с PID {pid}",
         success_message=lambda pid: f"Транзакция с PID {pid} завершена",
         audit_action_type="transaction_terminate",
@@ -211,6 +214,8 @@ def blocking_locks(request):
                 "blocker_user": row[5] or "—",
                 "blocker_duration": _format_duration(blocker_duration),
                 "blocker_query": row[7] or "—",
+                "blocked_token": row[8],
+                "blocker_token": row[9],
             }
         )
     return JsonResponse({"ok": True, "locks": locks, "total_count": len(locks), "hidden_sessions": hidden_sessions, "blocked_username": blocked_username, "blocker_username": blocker_username})
@@ -246,6 +251,7 @@ def idle_transactions(request):
                 "transaction_duration": _format_duration(transaction_duration),
                 "idle_duration": _format_duration(idle_duration),
                 "sql": row[7] or "—",
+                "token": row[8],
             }
         )
     return JsonResponse({"ok": True, "transactions": transactions, "total_count": len(transactions), "hidden_sessions": hidden_sessions, "username": username})

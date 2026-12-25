@@ -1,6 +1,6 @@
 from django.urls import path, re_path
 
-from db_statistics.views import additional, administration, data, infrastructure, performance, reports
+from db_statistics.views import access, additional, administration, data, distribution, health, infrastructure, insights, performance, reports
 
 urlpatterns = [
     path("healthz/", additional.healthz, name="healthz"),
@@ -15,13 +15,20 @@ urlpatterns = [
     path("connections/", additional.connections, name="connections"),
     path("connections/test/", additional.test_connection, name="test_connection"),
     path("connections/delete/", additional.delete_connection, name="delete_connection"),
+    path("connections/access/", access.connection_access, name="connection_access"),
+    path("health/overview/", health.health_overview, name="health_overview"),
+    path("health/history/", health.health_history, name="health_history"),
+    path("statements/list/", insights.statements_list, name="statements_list"),
+    path("indexes/list/", insights.indexes_list, name="indexes_list"),
+    path("resources/overview/", insights.resources_overview, name="resources_overview"),
     path("databases/overview/", infrastructure.database_overview, name="database_overview"),
     path("databases/schemas/", data.database_schema_sizes, name="database_schema_sizes"),
     path("tables/sizes/", data.database_table_sizes, name="database_table_sizes"),
     path("views/list/", data.database_views_list, name="database_views_list"),
     path("functions/list/", data.database_functions_list, name="database_functions_list"),
     path("distribution/tables/", data.distribution_tables, name="distribution_tables"),
-    path("distribution/info/", data.distribution_info, name="distribution_info"),
+    path("distribution/info/", distribution.distribution_info, name="distribution_info"),
+    path("distribution/count/", administration.distribution_count, name="distribution_count"),
     path("temp-tables/sizes/", data.database_temp_table_sizes, name="database_temp_table_sizes"),
     path("temp-tables/delete/", data.delete_temp_table, name="delete_temp_table"),
     path("toast-tables/sizes/", data.database_toast_table_sizes, name="database_toast_table_sizes"),
@@ -38,6 +45,7 @@ urlpatterns = [
     path("memory/overview/", administration.memory_overview, name="memory_overview"),
     path("maintenance/stats/", administration.maintenance_stats, name="maintenance_stats"),
     path("maintenance/operation/", administration.maintenance_operation, name="maintenance_operation"),
+    path("maintenance/cancel/", administration.cancel_maintenance_job, name="cancel_maintenance_job"),
     path("maintenance/jobs/", administration.maintenance_jobs, name="maintenance_jobs"),
     path("users/list/", administration.database_users_list, name="database_users_list"),
     path("groups/list/", administration.database_groups_list, name="database_groups_list"),

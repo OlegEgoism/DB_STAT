@@ -27,6 +27,10 @@ class AccessControlTests(TestCase):
         response = self.client.post("/login/", {"identifier": login, "password": PASSWORD, "session_duration": "1"})
         self.assertEqual(response.status_code, 302)
 
+    def _login_as_another(self, login):
+        self.client.logout()
+        self._login(login)
+
     def _post(self, path, **changes):
         payload = {"id": self.connection.pk, "name": "prod", "host": "db.internal", "port": 5432, "database": "app", "user": "reader", "password": "", **changes}
         return self.client.post(path, json.dumps(payload), content_type="application/json")
@@ -46,6 +50,36 @@ class AccessControlTests(TestCase):
 
         self.assertEqual(self._post("/connections/", host="new.internal").status_code, 400)
         self.assertEqual(self._post("/connections/", host="new.internal", password="new-secret").status_code, 200)
+
+    def test_deleted_connection_forgets_password_and_access(self):
+        self._login("boss")
+        self.assertEqual(self._post("/connections/delete/").status_code, 200)
+
+        self.connection.refresh_from_db()
+        self.assertEqual(self.connection.password, "")
+        self.assertFalse(self.connection.dbuser_set.exists())
+
+        # Другой администратор создаёт такое же подключение: доступ получает только он.
+        self._login_as_another("other")
+        response = self._post("/connections/", id="", password="new-secret")
+
+        self.assertEqual(response.status_code, 201)
+        self.connection.refresh_from_db()
+        self.assertEqual(self.connection.get_password(), "new-secret")
+        self.assertEqual(list(self.connection.dbuser_set.all()), [self.other])
+        self.assertEqual(self.connection.created_user, self.other)
+
+    def test_disabled_connection_stays_with_its_creator(self):
+        DBConnection.objects.filter(pk=self.connection.pk).update(is_active=False)
+        self._login("other")
+
+        self.assertEqual(self._post("/connections/", id="", password="another").status_code, 403)
+        self.assertTrue(self.connection.dbuser_set.filter(pk=self.admin.pk).exists())
+
+    def test_django_admin_session_is_limited(self):
+        self.client.force_login(self.admin)
+
+        self.assertLessEqual(self.client.session.get_expiry_age(), 8 * 60 * 60)
 
     def test_password_change_ends_existing_sessions(self):
         self._login("boss")
@@ -94,6 +128,9 @@ class SessionRequiredTests(TestCase):
         self.assertRedirects(self.client.get("/"), "/login/")
         self.assertEqual(self.client.get("/no-such-page/").status_code, 404)
         self.assertEqual(self.client.get("/admin/login/", secure=True).status_code, 200)
+
+    def test_pages_are_compressed(self):
+        self.assertEqual(self.client.get("/login/", HTTP_ACCEPT_ENCODING="gzip").headers["Content-Encoding"], "gzip")
 
     @override_settings(ALLOWED_HOSTS=["10.0.0.5"], SECURE_SSL_REDIRECT=True)
     def test_health_check_ignores_allowed_hosts_and_https_redirect(self):

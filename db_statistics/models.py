@@ -162,8 +162,6 @@ class DBUser(AbstractBaseUser, PermissionsMixin, DateStamp, Active):
     role = models.CharField(**vn("Роль", "Роль определяет доступные пользователю действия в приложении"), max_length=20, choices=USER_ROLE, default="Аналитик")
     is_staff = models.BooleanField(**vn("Доступ к Django admin", "Позволяет входить в административный сайт Django (/admin/)"), default=False)
     connections = models.ManyToManyField(to="db_statistics.DBConnection", **vn("Подключения к базам данных", "Подключения, доступные этому пользователю"), blank=True)
-    failed_login_attempts = models.PositiveIntegerField(**vn("Неудачные попытки входа", "Количество подряд неверных попыток ввода пароля с момента последнего успешного входа"), default=0)
-    lockout_until = models.DateTimeField(**vn("Заблокирован до", "Пока не истечёт это время, вход для пользователя запрещён из-за подбора пароля"), null=True, blank=True)
 
     USERNAME_FIELD = "login"
     REQUIRED_FIELDS = ["email"]
@@ -178,6 +176,25 @@ class DBUser(AbstractBaseUser, PermissionsMixin, DateStamp, Active):
 
     def __str__(self):
         return self.login
+
+
+class DBLoginAttempt(models.Model):
+    """Неудачные попытки входа пользователя с одного адреса (см. auth_backends.py)."""
+
+    user = models.ForeignKey(DBUser, **vn("Пользователь", "Пользователь, в чей аккаунт пытались войти"), on_delete=models.CASCADE, related_name="login_attempts")
+    address = models.CharField(**vn("Адрес клиента", "IPv4-адрес или сеть IPv6 /64"), max_length=64)
+    failed = models.PositiveIntegerField(**vn("Неудачные попытки", "Число неверных паролей подряд"), default=0)
+    last_attempt = models.DateTimeField(**vn("Последняя попытка", "Дата и время последней попытки"), db_index=True)
+    lockout_until = models.DateTimeField(**vn("Заблокирован до", "Пока не истечёт это время, вход с этого адреса запрещён"), null=True, blank=True)
+
+    class Meta:
+        db_table = "db_login_attempt"
+        verbose_name = "Неудачные попытки входа"
+        verbose_name_plural = "Неудачные попытки входа"
+        constraints = [models.UniqueConstraint(fields=("user", "address"), name="unique_login_attempt")]
+
+    def __str__(self):
+        return f"{self.user} — {self.address}: {self.failed}"
 
 
 class DBUserSidebarSettings(DateStamp):
@@ -232,6 +249,7 @@ class DBConnection(DateStamp, Active):
     username = models.CharField(**vn("Пользователь", "Имя пользователя целевой базы данных"), max_length=120)
     password = models.CharField(**vn("Пароль", "Зашифрованный пароль пользователя целевой базы данных."), max_length=255)
     db_type = models.CharField(**vn("Тип базы данных", "Тип подключаемой PostgreSQL-совместимой СУБД."), max_length=20, choices=DATABASE_TYPES, default=POSTGRESQL)
+    metrics_collected = models.DateTimeField(**vn("Показатели собраны", "Дата и время последнего опроса для истории показателей."), null=True, blank=True, editable=False)
     created_user = models.ForeignKey(to="db_statistics.DBUser", **vn("Создатель подключения", "Пользователь DB STAT, создавший подключение."), related_name="created_user_db_connection", on_delete=models.SET_NULL, null=True, blank=True)
 
     class Meta:
@@ -258,6 +276,49 @@ class DBConnection(DateStamp, Active):
         return f"{self.name} - (Владелец: {owner})"
 
 
+class MetricSample(models.Model):
+    """Замер показателей сервера для истории (см. metrics.py)."""
+
+    connection = models.ForeignKey(DBConnection, **vn("Подключение", "Подключение, которое опрашивалось."), on_delete=models.CASCADE, related_name="metric_samples")
+    created = models.DateTimeField(**vn("Дата замера", "Дата и время опроса."))
+    is_available = models.BooleanField(**vn("Сервер ответил", "Удалось ли подключиться и получить показатели."), default=True)
+    values = models.JSONField(**vn("Показатели", "Значения счётчиков на момент опроса."), default=dict, blank=True)
+
+    class Meta:
+        db_table = "db_metric_sample"
+        verbose_name = "Замер показателей"
+        verbose_name_plural = "Замеры показателей"
+        indexes = [models.Index(fields=["connection", "created"], name="db_metric_conn_created"), models.Index(fields=["created"], name="db_metric_created")]
+
+    def __str__(self):
+        return f"{self.connection.name} — {self.created}"
+
+
+class HealthEvent(models.Model):
+    """Событие: проверка состояния перешла в «внимание» или «критично»."""
+
+    LEVELS = [("warning", "Внимание"), ("danger", "Критично")]
+
+    connection = models.ForeignKey(DBConnection, **vn("Подключение", "Подключение, где возникла проблема."), on_delete=models.CASCADE, related_name="health_events")
+    key = models.CharField(**vn("Проверка", "Код проверки."), max_length=32)
+    label = models.CharField(**vn("Название", "Название проверки."), max_length=100)
+    level = models.CharField(**vn("Уровень", "Насколько серьёзна проблема."), max_length=10, choices=LEVELS)
+    message = models.TextField(**vn("Описание", "Что обнаружено."))
+    notified = models.BooleanField(**vn("Сообщение отправлено", "Отправлено ли уведомление о критичном состоянии."), default=False)
+    created = models.DateTimeField(**vn("Начало", "Дата и время обнаружения."), auto_now_add=True)
+    resolved = models.DateTimeField(**vn("Окончание", "Дата и время возврата в норму."), null=True, blank=True)
+
+    class Meta:
+        db_table = "db_health_event"
+        verbose_name = "Событие состояния"
+        verbose_name_plural = "События состояния"
+        ordering = ("-created",)
+        indexes = [models.Index(fields=["connection", "created"], name="db_health_conn_created")]
+
+    def __str__(self):
+        return f"{self.connection.name} — {self.label}"
+
+
 class DBAudit(models.Model):
     """Аудит"""
 
@@ -268,6 +329,7 @@ class DBAudit(models.Model):
         ("connection_update", "Изменение подключения"),
         ("connection_delete", "Удаление подключения"),
         ("connection_test", "Проверка подключения"),
+        ("connection_access", "Изменение доступа к подключению"),
         ("sidebar_settings", "Настройки сайдбара пользователя"),
         ("favorite_add", "Добавление в избранные объекты"),
         ("favorite_remove", "Удаление из избранных объектов"),
@@ -282,6 +344,7 @@ class DBAudit(models.Model):
         ("vacuum_full", "VACUUM FULL таблицы"),
         ("analyze", "ANALYZE таблицы"),
         ("explain_analyze", "EXPLAIN ANALYZE таблицы"),
+        ("row_distribution", "Подсчёт строк по сегментам"),
     ]
 
     username = models.CharField(**vn("Пользователь", "Логин пользователя, выполнившего действие."), max_length=200, db_index=True)
@@ -335,7 +398,7 @@ class MaintenanceJob(models.Model):
     """Фоновые операции обслуживания"""
 
     STATUS_CHOICES = [("queued", "В очереди"), ("running", "Выполняется"), ("completed", "Завершено"), ("failed", "Ошибка")]
-    OPERATION_CHOICES = [("vacuum", "VACUUM"), ("vacuum_full", "VACUUM FULL"), ("analyze", "ANALYZE"), ("explain_analyze", "EXPLAIN ANALYZE")]
+    OPERATION_CHOICES = [("vacuum", "VACUUM"), ("vacuum_full", "VACUUM FULL"), ("analyze", "ANALYZE"), ("explain_analyze", "EXPLAIN ANALYZE"), ("row_distribution", "Подсчёт строк")]
 
     id = models.UUIDField(**vn("Идентификатор", "Уникальный идентификатор фоновой задачи."), primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(DBUser, **vn("Пользователь", "Пользователь, запустивший операцию обслуживания."), on_delete=models.SET_NULL, null=True, related_name="maintenance_jobs")

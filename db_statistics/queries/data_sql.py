@@ -490,6 +490,58 @@ def distribution_table_sql(server):
     """
 
 
+# Сама таблица или все её партиции с данными (в том числе партиции партиции) и число строк в них по последнему ANALYZE.
+DISTRIBUTION_LEAVES_SQL = """
+        WITH RECURSIVE tree AS (
+            SELECT table_class.oid AS relid
+            FROM pg_catalog.pg_class AS table_class
+            JOIN pg_catalog.pg_namespace AS namespace
+                ON namespace.oid = table_class.relnamespace
+            WHERE namespace.nspname = %s AND table_class.relname = %s
+            UNION ALL
+            SELECT inherits.inhrelid
+            FROM tree
+            JOIN pg_catalog.pg_inherits AS inherits
+                ON inherits.inhparent = tree.relid
+        )
+        SELECT class.oid::bigint, class.reltuples::bigint
+        FROM tree
+        JOIN pg_catalog.pg_class AS class
+            ON class.oid = tree.relid
+        WHERE class.relkind IN ('r', 'm');
+"""
+
+
+# По каждому сегменту: размер, строки проанализированных партиций (делятся по размеру), размер непроанализированных.
+# О вложенном запросе и random() см. queries/common.py.
+SEGMENT_ESTIMATES_SQL = """
+        WITH leaves AS (
+            SELECT relid, row_count FROM unnest(%s::oid[], %s::bigint[]) AS leaf(relid, row_count)
+        ),
+        measured AS (
+            SELECT segment_id, relid, SUM(size_bytes) AS size_bytes
+            FROM (
+                SELECT class.gp_segment_id AS segment_id, class.oid AS relid, pg_relation_size(class.oid) AS size_bytes, random() AS keep_on_segment
+                FROM gp_dist_random('pg_catalog.pg_class') AS class
+                WHERE class.oid = ANY(%s::oid[])
+            ) AS copies
+            GROUP BY segment_id, relid
+        ),
+        totals AS (SELECT relid, SUM(size_bytes) AS total_bytes FROM measured GROUP BY relid)
+        SELECT
+            measured.segment_id,
+            SUM(measured.size_bytes)::bigint,
+            COALESCE(SUM(CASE WHEN leaves.row_count > 0 AND totals.total_bytes > 0 THEN leaves.row_count * measured.size_bytes / totals.total_bytes END), 0)::float,
+            COALESCE(SUM(CASE WHEN leaves.row_count <= 0 THEN measured.size_bytes END), 0)::bigint
+        FROM measured
+        JOIN leaves
+            ON leaves.relid = measured.relid
+        JOIN totals
+            ON totals.relid = measured.relid
+        GROUP BY measured.segment_id;
+"""
+
+
 PRIMARY_SEGMENTS_SQL = "SELECT content FROM pg_catalog.gp_segment_configuration WHERE role = 'p' AND content >= 0 ORDER BY content"
 
 

@@ -95,17 +95,16 @@ run(sys.argv[2])
         process.communicate(timeout=10)
         self.assertFalse(job_owner_alive(job_id))
 
-    def test_second_worker_waits_for_same_job(self):
+    def test_second_worker_skips_job_run_by_another_process(self):
         job_id = uuid.uuid4()
-        owner = self._start_owner(job_id)
+        self._start_owner(job_id)
         waiter = self._start_owner(job_id, wait_until_locked=False)
-        with self.assertRaises(subprocess.TimeoutExpired):
-            waiter.communicate(timeout=0.3)
-        owner.communicate(input="done\n", timeout=10)
+
         stdout, stderr = waiter.communicate(timeout=10)
+
         self.assertEqual(waiter.returncode, 0, stderr)
-        self.assertEqual(stdout.strip(), "locked")
-        self.assertFalse(job_owner_alive(job_id))
+        self.assertEqual(stdout.strip(), "", "задачу выполняет другой процесс")
+        self.assertTrue(job_owner_alive(job_id))
 
     def test_unexpected_lock_errors_are_not_treated_as_live_owner(self):
         with mock.patch.object(job_locks, "_acquire_lock", side_effect=OSError("disk failure")):

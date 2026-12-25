@@ -236,6 +236,40 @@ def test_lost_session_opens_login_instead_of_an_error(page):
     expect(page.locator(".alert-info")).to_contain_text("Сессия завершена")
 
 
+def test_query_text_opens_in_a_window(page):
+    with psycopg2.connect(host=PG_HOST, port=PG_PORT, user=PG_USER, password=PG_PASSWORD, dbname=PG_DATABASE) as sleeper:
+        thread = threading.Thread(target=lambda: sleeper.cursor().execute("SELECT pg_sleep(8), 'e2e_long_query'"), daemon=True)
+        thread.start()
+        open_home_with_connection(page)
+        open_tab(page, "queries")
+        preview = page.locator("#activeQueriesTableBody [data-sql-view]", has_text="e2e_long_query")
+        expect(preview).to_be_visible(timeout=SLOW_TIMEOUT_MS)
+        preview.click()
+        expect(page.locator("#sqlViewText")).to_contain_text("e2e_long_query")
+        thread.join(10)
+
+
+def test_new_pages_show_data(page):
+    open_home_with_connection(page)
+    for tab, body, text in (("health", "healthChecksTableBody", "Подключения"), ("indexes", "indexesTableBody", ""), ("statements", "statementsTableBody", "")):
+        open_tab(page, tab)
+        expect(page.locator(f"#{body}")).not_to_contain_text(re.compile("Загрузка|Проверка сервера|Не удалось"), timeout=SLOW_TIMEOUT_MS)
+        expect(page.locator(f"#{body}")).to_contain_text(text)
+
+
+def test_address_opens_the_page_and_back_returns(page):
+    open_home_with_connection(page)
+    open_tab(page, "tables")
+    address = page.url
+    open_tab(page, "sessions")
+    page.go_back()
+    expect(page.locator("#page-tables")).to_be_visible()
+    page.goto("about:blank")
+    page.goto(address)
+    expect(page.locator("#page-tables")).to_be_visible()
+    expect(page.locator("#connectionSelectLabel")).to_have_text(CONNECTION_NAME)
+
+
 def test_partitioned_table_is_one_row_that_opens_its_partitions(page, postgres):
     with postgres.cursor() as cursor:
         cursor.execute("CREATE TABLE e2e_probe.events (id int, day int) PARTITION BY RANGE (day)")

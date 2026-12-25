@@ -9,7 +9,7 @@ from django.urls import reverse
 from django.utils import timezone, translation
 from django.utils.translation import gettext
 
-from db_statistics.models import DBConnection, DBUser, ReportJob
+from db_statistics.models import DBConnection, DBLoginAttempt, DBUser, ReportJob
 from db_statistics.views.additional import _lockout_message
 from db_statistics.views.reports import _report_sections, _run_report_job
 
@@ -72,7 +72,7 @@ class LoginLanguageTests(TestCase):
         self.assertContains(response, f"Session duration must be between {settings.MIN_SESSION_DURATION_MINUTES} minutes and {settings.MAX_SESSION_DURATION_HOURS} hours")
 
     def test_lockout_message_is_english_for_english_request(self):
-        DBUser.objects.filter(pk=self.user.pk).update(lockout_until=timezone.now() + timedelta(minutes=5))
+        DBLoginAttempt.objects.create(user=self.user, address="127.0.0.1", last_attempt=timezone.now(), lockout_until=timezone.now() + timedelta(minutes=5))
 
         response = self._post_login("en", password=PASSWORD)
 

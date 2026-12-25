@@ -1,9 +1,15 @@
 import time
 import unittest
 from contextlib import closing
+from unittest import mock
+
+from django.test import override_settings
 
 from db_statistics.models import DBConnection
+from db_statistics.queries import report_sql
 from db_statistics.tests.pg_base import SCHEMA, PostgresTestCase
+from db_statistics.views.maintenance import _run_maintenance_operation
+from db_statistics.views.pool import _fetch_db_rows
 
 
 class GreenplumIntegrationTests(PostgresTestCase):
@@ -32,6 +38,10 @@ class GreenplumIntegrationTests(PostgresTestCase):
             cursor.execute(f"DELETE FROM {SCHEMA}.even WHERE k <= 10000")
             cursor.execute(f"DELETE FROM {SCHEMA}.copies WHERE k <= 100")
             cursor.execute(f"DELETE FROM {SCHEMA}.documents WHERE id <= 10")
+
+    def _execute(self, statement):
+        with closing(self._target_connection()) as connection, connection.cursor() as cursor:
+            cursor.execute(statement)
 
     def _distribution(self, table):
         return self.post_json("/distribution/info/", {"schema_name": SCHEMA, "table_name": table})
@@ -155,6 +165,73 @@ class GreenplumIntegrationTests(PostgresTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("locked_parts", {table["table_name"] for table in response.json()["tables"]})
+
+    @override_settings(DISTRIBUTION_EXACT_COUNT_MAX_BYTES=0)
+    def test_large_table_shows_estimate_and_is_counted_in_background(self):
+        exact = {"skewed": None, "copies": None}
+        with override_settings(DISTRIBUTION_EXACT_COUNT_MAX_BYTES=10**12):
+            for table in exact:
+                exact[table] = self._distribution(table).json()
+        for table, expected in exact.items():
+            with closing(self._target_connection()) as connection, connection.cursor() as cursor:
+                cursor.execute(f"ANALYZE {SCHEMA}.{table}")
+            estimate = self._distribution(table).json()
+            self.assertTrue(estimate["is_estimate"])
+            self.assertFalse(expected["is_estimate"])
+            self.assertEqual(estimate["metrics"]["total_segments"], expected["metrics"]["total_segments"])
+            self.assertAlmostEqual(estimate["metrics"]["total_rows"], expected["metrics"]["total_rows"], delta=expected["metrics"]["total_rows"] * 0.1)
+
+        with mock.patch("db_statistics.views.administration._submit_maintenance_job", side_effect=lambda job_id: _run_maintenance_operation(str(job_id))):
+            job = self.post_json("/distribution/count/", {"schema_name": SCHEMA, "table_name": "skewed"}).json()["job"]
+        job = self.post_json("/distribution/count/", {"job_id": job["id"]}).json()["job"]
+
+        self.assertEqual(job["status"], "completed", job["message"])
+        self.assertEqual(job["statistics"]["segments"], exact["skewed"]["segments"])
+
+    def test_estimate_of_partitioned_table(self):
+        with closing(self._target_connection()) as connection, connection.cursor() as cursor:
+            cursor.execute(f"CREATE TABLE {SCHEMA}.parted (id int, day int) DISTRIBUTED BY (id) PARTITION BY RANGE (day) (START (0) END (4) EVERY (1))")
+            cursor.execute(f"INSERT INTO {SCHEMA}.parted SELECT g, g % 4 FROM generate_series(1, 40000) g")
+        self.addCleanup(self._execute, f"DROP TABLE {SCHEMA}.parted")
+        with override_settings(DISTRIBUTION_EXACT_COUNT_MAX_BYTES=0):
+            data = self._distribution("parted").json()
+            self.assertEqual((data.get("needs_count"), data["segments"]), (True, []))
+            # Статистика есть только у одной партиции: остальные оцениваются по её плотности.
+            self._execute(f"ANALYZE {SCHEMA}.parted_1_prt_1")
+            for table, rows in (("parted", 40000), ("parted_1_prt_1", 10000)):
+                data = self._distribution(table).json()
+                self.assertTrue(data["is_estimate"])
+                self.assertAlmostEqual(data["metrics"]["total_rows"], rows, delta=rows * 0.1)
+
+    def test_reads_are_counted_on_segments(self):
+        with closing(self._target_connection()) as connection, connection.cursor() as cursor:
+            cursor.execute(f"CREATE TABLE {SCHEMA}.scanned (k int, v text) DISTRIBUTED BY (k)")
+            cursor.execute(f"CREATE INDEX scanned_idx ON {SCHEMA}.scanned (k)")
+            cursor.execute(f"INSERT INTO {SCHEMA}.scanned SELECT g, repeat('x', 100) FROM generate_series(1, 20000) g")
+            cursor.execute(f"ANALYZE {SCHEMA}.scanned")
+            for _ in range(7):
+                cursor.execute(f"SELECT count(*) FROM {SCHEMA}.scanned")
+            cursor.execute("SET enable_seqscan = off; SET optimizer = off")
+            for key in range(30):
+                cursor.execute(f"SELECT v FROM {SCHEMA}.scanned WHERE k = {key}")
+
+        def report_row():
+            rows = _fetch_db_rows(self.connection, report_sql.report_table_access_sql)
+            return next(row for row in rows if row[1] == "scanned")
+
+        # Сегменты обновляют счётчики с задержкой до нескольких секунд.
+        deadline = time.monotonic() + 10
+        while not (7 <= report_row()[2] <= 15 and report_row()[3] >= 5):
+            self.assertLess(time.monotonic(), deadline, report_row())
+            time.sleep(0.5)
+
+    def test_database_counters_include_segments(self):
+        summary = _fetch_db_rows(self.connection, report_sql.report_performance_summary_sql)[0]
+        with closing(self._target_connection()) as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT SUM(blocks) FROM (SELECT pg_stat_get_db_blocks_fetched(oid) AS blocks, random() AS r FROM gp_dist_random('pg_database') WHERE datname = current_database()) AS segments")
+            on_segments = cursor.fetchone()[0]
+
+        self.assertGreater(summary[3] + summary[4], on_segments * 9 // 10)
 
     def test_segments_of_healthy_cluster(self):
         data = self.post_json("/segments/info/").json()

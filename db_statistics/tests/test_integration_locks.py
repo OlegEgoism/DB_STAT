@@ -2,7 +2,9 @@ import threading
 import time
 
 import psycopg2
+from django.conf import settings
 
+from db_statistics.models import DBUser
 from db_statistics.tests.pg_base import SCHEMA, PostgresTestCase
 from db_statistics.views.pool import _fetch_db_row
 
@@ -78,6 +80,22 @@ class BlockingLocksIntegrationTests(PostgresTestCase):
         select = self._wait(f"SELECT count(*) FROM {SCHEMA}.orders")
 
         self.assertEqual(self._pairs(), {(alter, reader), (select, alter)})
+
+    def test_holder_that_keeps_working_can_be_terminated(self):
+        DBUser.objects.filter(pk=self.user.pk).update(role=settings.ADMIN_ROLE)
+        holder = self._session()
+        with holder.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(777)")
+            waiter = self._wait("SELECT pg_advisory_lock(777)")
+            pair = self.post_json("/locks/blocking/").json()["locks"][0]
+            self.assertEqual((pair["blocked_pid"], pair["blocker_pid"]), (waiter, holder.get_backend_pid()))
+            cursor.execute("SELECT 1")
+
+        stop = {"pid": pair["blocker_pid"], "token": pair["blocker_token"]}
+        self.assertEqual(self.post_json("/locks/terminate/", stop).status_code, 200)
+        # Ожидания больше нет, и ожидавшую сессию кнопка не тронет.
+        self._threads[0].join(5)
+        self.assertEqual(self.post_json("/locks/terminate/", {"pid": pair["blocked_pid"], "token": pair["blocked_token"]}).status_code, 404)
 
     def test_user_filter_is_applied_to_blocker(self):
         self._hold(f"LOCK TABLE {SCHEMA}.orders IN ACCESS EXCLUSIVE MODE")

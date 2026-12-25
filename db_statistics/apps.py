@@ -1,12 +1,11 @@
 import logging
 import os
 import sys
-from threading import Timer
+from threading import Thread
 
 from django.apps import AppConfig
 from django.conf import settings
 from django.contrib.auth.signals import user_logged_in
-from django.db import OperationalError, ProgrammingError
 from django.db.backends.signals import connection_created
 
 logger = logging.getLogger(__name__)
@@ -62,7 +61,13 @@ class DbStatisticsConfig(AppConfig):
         user_logged_in.connect(_audit_admin_login)
 
         if _runs_background_sweep():
-            Timer(0.5, _resubmit_queued_jobs).start()
+            from db_statistics.job_recovery import sweep_forever
+
+            Thread(target=sweep_forever, args=(_warn_about_unreadable_passwords,), name="db-stat-job-sweep", daemon=True).start()
+            if settings.METRICS_INTERVAL_SECONDS > 0:
+                from db_statistics.metrics import collect_forever
+
+                Thread(target=collect_forever, name="db-stat-metrics", daemon=True).start()
 
 
 def _runs_background_sweep():
@@ -102,41 +107,3 @@ def _warn_about_unreadable_passwords():
             unreadable.append(connection.name)
     if unreadable:
         logger.warning("Ключ шифрования изменился, пароли подключений нужно ввести заново: %s", ", ".join(unreadable))
-
-
-def _resubmit_queued_jobs():
-    """Ставит на выполнение задачи, которые остались в статусе «В очереди».
-
-    Здесь намеренно НЕТ сброса статуса «Выполняется» в «В очереди»: каждый
-    процесс gunicorn (воркер) вызывает эту функцию при старте, и сброс
-    «running» отнял бы задачу у воркера, который её сейчас выполняет, после
-    чего она запустилась бы повторно. Восстановление прерванных задач
-    выполняет только команда `recover_maintenance_jobs`, которую
-    docker-entrypoint.sh запускает один раз до старта gunicorn.
-    """
-    from db_statistics.cleanup import cleanup_if_due
-    from db_statistics.job_locks import job_owner_alive
-    from db_statistics.models import MaintenanceJob, ReportJob
-    from db_statistics.views.maintenance import _submit_maintenance_job
-    from db_statistics.views.reports import _ensure_report_job_table, _submit_report_job
-
-    try:
-        _ensure_report_job_table()
-        # Задача в статусе «Выполняется» сбрасывается в очередь, только если её выполняющий процесс
-        # погиб: lock-файл свободен (см. db_statistics/job_locks.py). Живую задачу не трогаем.
-        for job in MaintenanceJob.objects.filter(status="running"):
-            if not job_owner_alive(job.pk):
-                MaintenanceJob.objects.filter(pk=job.pk, status="running").update(status="queued", message="Операция восстановлена после падения процесса", started=None)
-        for job in ReportJob.objects.filter(status="running"):
-            if not job_owner_alive(job.pk):
-                ReportJob.objects.filter(pk=job.pk, status="running").update(status="queued", message="Формирование отчёта восстановлено после падения процесса", started=None)
-        job_ids = list(MaintenanceJob.objects.filter(status="queued").values_list("pk", flat=True))
-        report_job_ids = list(ReportJob.objects.filter(status="queued").values_list("pk", flat=True))
-    except (OperationalError, ProgrammingError):
-        return
-    for job_id in job_ids:
-        _submit_maintenance_job(job_id)
-    for job_id in report_job_ids:
-        _submit_report_job(job_id)
-    cleanup_if_due()
-    _warn_about_unreadable_passwords()

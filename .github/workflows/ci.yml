@@ -135,6 +135,17 @@ jobs:
   # Задача НЕ блокирует сборку: continue-on-error включён, пока тесты не докажут стабильность.
   # Когда несколько прогонов подряд зелёные, уберите строку continue-on-error: тогда падение
   # e2e станет блокирующим.
+  # Образ собирается и запускается так же, как у пользователя: миграции, создание администратора, запуск от appuser,
+  # затем перезапуск на том же томе.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t db-stat .
+      - name: Start, check and restart on the same volume
+        run: bash scripts/docker_smoke.sh db-stat
+
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 20

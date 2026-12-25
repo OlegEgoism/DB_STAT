@@ -107,6 +107,7 @@ def _user_payload(db_user):
         "login": db_user.login,
         "email": db_user.email,
         "role": db_user.role,
+        "is_superuser": db_user.is_superuser,
         "can_manage_connections": db_user.role == settings.ADMIN_ROLE,
         "can_run_destructive_actions": db_user.role == settings.ADMIN_ROLE,
         "sidebar_visible_tabs": visible_tabs,

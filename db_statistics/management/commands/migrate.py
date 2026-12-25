@@ -10,6 +10,7 @@ admin.0001_initial уже применена, а она зависит от AUTH
 запись не добавляется: миграция выполняется обычным образом или падает так же, как и раньше.
 """
 
+from django.apps import apps as global_apps
 from django.core.management.commands import migrate as django_migrate
 from django.db import connections
 from django.db.migrations.executor import MigrationExecutor
@@ -19,27 +20,31 @@ APP_LABEL = "db_statistics"
 BASELINE = "0001_initial"
 
 
-def add_missing_columns(connection):
+def add_missing_columns(connection, apps=global_apps):
     """Добавляет колонки, которых нет в таблицах старой установки. Возвращает список «таблица.колонка».
 
     Колонки появлялись в моделях по ходу развития (например, failed_login_attempts, language), а
     --run-syncdb их в существующие таблицы не добавлял. Поле с default или null=True добавляется без
     потери данных: редактор схемы Django подставляет значение по умолчанию для существующих строк.
+    apps — модели, с которыми сверяются таблицы: при адаптации это состояние миграции 0001, остальное сделают следующие.
     """
-    from django.apps import apps
 
-    missing = []
-    with connection.cursor() as cursor:
-        for model in apps.get_app_config(APP_LABEL).get_models():
+    def missing_fields(model):
+        with connection.cursor() as cursor:
             existing = {column.name for column in connection.introspection.get_table_description(cursor, model._meta.db_table)}
-            for field in model._meta.local_concrete_fields:
-                if field.column not in existing:
-                    missing.append((model, field))
-    if missing:
-        with connection.schema_editor() as editor:
-            for model, field in missing:
-                editor.add_field(model, field)
-    return [f"{model._meta.db_table}.{field.column}" for model, field in missing]
+        # Сначала необязательные колонки: ради колонки с default SQLite пересоздаёт всю таблицу по модели,
+        # и добавить после этого вторую недостающую колонку уже нельзя — она там есть.
+        return sorted((field for field in model._meta.local_concrete_fields if field.column not in existing), key=lambda field: not field.null)
+
+    added = []
+    for model in apps.get_app_config(APP_LABEL).get_models():
+        missing = missing_fields(model)
+        added += [f"{model._meta.db_table}.{field.column}" for field in missing]
+        while missing:
+            with connection.schema_editor() as editor:
+                editor.add_field(model, missing[0])
+            missing = missing_fields(model)
+    return added
 
 
 def adopt_legacy_baseline(connection):
@@ -55,7 +60,7 @@ def adopt_legacy_baseline(connection):
     migration = executor.loader.get_migration(APP_LABEL, BASELINE)
     applied, _state = executor.detect_soft_applied(None, migration)
     if applied:
-        add_missing_columns(connection)
+        add_missing_columns(connection, executor.loader.project_state((APP_LABEL, BASELINE)).apps)
         recorder.record_applied(APP_LABEL, BASELINE)
     return applied
 

@@ -1,6 +1,6 @@
 """Запросы PDF-отчёта: разделы сводки по подключению (используются в views/reports.py)."""
 
-from db_statistics.queries.common import HIDDEN_SESSIONS_SQL, client_connections_sql, table_stats_source
+from db_statistics.queries.common import HIDDEN_SESSIONS_SQL, client_connections_sql, database_stats_source, table_scans_source, table_stats_source
 from db_statistics.queries.data_sql import schemas_ctes, tables_ctes, temp_tables_ctes
 from db_statistics.queries.performance_sql import NOT_REPLICATION_SQL, blocking_pairs_sql, wait_columns_sql
 
@@ -18,7 +18,9 @@ def report_schema_sizes_sql(server):
     return f"""{schemas_ctes(server)} SELECT namespace.nspname, pg_get_userbyid(namespace.nspowner), COALESCE(schemas.table_count, 0), COALESCE(schemas.size_bytes, 0), pg_size_pretty(COALESCE(schemas.size_bytes, 0)) FROM pg_namespace namespace LEFT JOIN schemas ON schemas.schema_name=namespace.nspname WHERE {USER_SCHEMAS_FILTER_SQL} ORDER BY 4 DESC, 1 LIMIT {REPORT_MAX_ROWS}"""
 
 
-REPORT_PERFORMANCE_SUMMARY_SQL = """SELECT numbackends, xact_commit, xact_rollback, blks_hit, blks_read, ROUND(100.0 * blks_hit / NULLIF(blks_hit + blks_read, 0), 2), tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted, temp_files, temp_bytes, deadlocks, blk_read_time, blk_write_time, stats_reset FROM pg_stat_database WHERE datname=current_database()"""
+def report_performance_summary_sql(server):
+    """Счётчики базы с момента сброса статистики."""
+    return f"""SELECT numbackends, xact_commit, xact_rollback, blks_hit, blks_read, ROUND(100.0 * blks_hit / NULLIF(blks_hit + blks_read, 0), 2), tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted, temp_files, temp_bytes, deadlocks, blk_read_time, blk_write_time, stats_reset FROM {database_stats_source(server)} AS database_stats WHERE datname=current_database()"""
 
 
 def report_largest_tables_sql(server):
@@ -52,7 +54,7 @@ def report_wait_events_sql(server):
 
 def report_table_access_sql(server):
     """Доступ к таблицам."""
-    return f"""SELECT schemaname, relname, seq_scan, COALESCE(idx_scan, 0), ROUND(100.0 * COALESCE(idx_scan, 0) / NULLIF(seq_scan + COALESCE(idx_scan, 0), 0), 2), n_live_tup, n_dead_tup, ROUND(100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0), 2), last_autovacuum, last_autoanalyze FROM {table_stats_source(server)} AS table_stats ORDER BY n_live_tup DESC NULLS LAST LIMIT {REPORT_MAX_ROWS}"""
+    return f"""SELECT table_stats.schemaname, table_stats.relname, COALESCE(scans.seq_scan, 0), COALESCE(scans.idx_scan, 0), ROUND(100.0 * COALESCE(scans.idx_scan, 0) / NULLIF(COALESCE(scans.seq_scan, 0) + COALESCE(scans.idx_scan, 0), 0), 2), n_live_tup, n_dead_tup, ROUND(100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0), 2), last_autovacuum, last_autoanalyze FROM {table_stats_source(server)} AS table_stats LEFT JOIN (SELECT relid AS scans_relid, seq_scan, idx_scan FROM {table_scans_source(server)} AS source) AS scans ON scans.scans_relid = table_stats.relid ORDER BY n_live_tup DESC NULLS LAST LIMIT {REPORT_MAX_ROWS}"""
 
 
 REPORT_MEMORY_SQL = """SELECT name, setting, unit FROM pg_settings WHERE name IN ('shared_buffers','work_mem','maintenance_work_mem','effective_cache_size','temp_buffers','statement_mem','max_statement_mem','gp_vmem_protect_limit') ORDER BY name"""

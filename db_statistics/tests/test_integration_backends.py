@@ -21,6 +21,9 @@ class BackendControlIntegrationTests(PostgresTestCase):
     def _pids(self, path, key):
         return {item["pid"]: item for item in self.post_json(path).json()[key]}
 
+    def _stop(self, path, pid, token="устаревший"):
+        return self.post_json(path, {"pid": pid, "token": token})
+
     def _run_in_background(self, query):
         """Запускает запрос в сессии victim и ждёт, пока он появится в «Активных запросах»."""
         errors = []
@@ -43,7 +46,7 @@ class BackendControlIntegrationTests(PostgresTestCase):
     def test_cancel_stops_the_query_and_keeps_the_session(self):
         thread, errors = self._run_in_background("SELECT pg_sleep(20)")
 
-        response = self.post_json("/queries/cancel/", {"pid": self.victim.info.backend_pid})
+        response = self._stop("/queries/cancel/", self.victim.info.backend_pid, self._pids("/queries/active/", "queries")[self.victim.info.backend_pid]["token"])
         thread.join(5)
 
         self.assertEqual(response.status_code, 200, response.content)
@@ -54,12 +57,51 @@ class BackendControlIntegrationTests(PostgresTestCase):
         self.assertTrue(DBAudit.objects.filter(action_type="query_cancel", username=self.user.login).exists())
 
     def test_cancel_of_idle_session_is_not_found(self):
-        self.assertEqual(self.post_json("/queries/cancel/", {"pid": self.victim.info.backend_pid}).status_code, 404)
+        self.assertEqual(self._stop("/queries/cancel/", self.victim.info.backend_pid).status_code, 404)
 
     def test_cancel_is_for_administrators_only(self):
         DBUser.objects.filter(pk=self.user.pk).update(role="Аналитик")
 
-        self.assertEqual(self.post_json("/queries/cancel/", {"pid": self.victim.info.backend_pid}).status_code, 403)
+        self.assertEqual(self._stop("/queries/cancel/", self.victim.info.backend_pid).status_code, 403)
+
+    def test_button_of_an_outdated_row_does_not_touch_new_work(self):
+        pid = self.victim.info.backend_pid
+        self.victim.autocommit = False
+        with self.victim.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        old_transaction = self._pids("/transactions/idle/", "transactions")[pid]["token"]
+        self.victim.commit()
+        self.assertEqual(self._stop("/transactions/terminate/", pid, old_transaction).status_code, 404)
+
+        self.victim.autocommit = True
+        thread, _errors = self._run_in_background("SELECT pg_sleep(0.7)")
+        old_query = self._pids("/queries/active/", "queries")[pid]["token"]
+        thread.join(5)
+        thread, errors = self._run_in_background("SELECT pg_sleep(1.5)")
+        for path in ("/queries/cancel/", "/queries/terminate/"):
+            self.assertEqual(self._stop(path, pid, old_query).status_code, 404)
+        thread.join(5)
+        self.assertEqual(errors, [])
+
+    def test_request_without_token_is_rejected(self):
+        self.assertEqual(self.post_json("/sessions/terminate/", {"pid": self.victim.info.backend_pid}).status_code, 400)
+
+    def test_session_is_terminated_by_its_row(self):
+        pid = self.victim.info.backend_pid
+        token = self._pids("/sessions/active/", "sessions")[pid]["token"]
+        with self.victim.cursor() as cursor:
+            cursor.execute("SELECT 2")
+
+        self.assertEqual(self._stop("/sessions/terminate/", pid, token).status_code, 200)
+
+    def test_service_processes_are_not_counted_as_users(self):
+        with self.victim.cursor() as cursor:
+            cursor.execute("SELECT count(DISTINCT usename), count(DISTINCT COALESCE(client_addr::text, 'local')) FROM pg_stat_activity WHERE datname IS NOT NULL")
+            expected = cursor.fetchone()
+
+        summary = self.post_json("/sessions/active/").json()["summary"]
+
+        self.assertEqual((summary["users"], summary["clients"]), expected)
 
     def test_transaction_aborted_by_error_is_listed(self):
         self.victim.autocommit = False
@@ -84,7 +126,7 @@ class BackendControlIntegrationTests(PostgresTestCase):
         self.assertTrue(sessions[self.victim.info.backend_pid]["can_terminate"])
         for pid in service_pids:
             self.assertFalse(sessions.get(pid, {"can_terminate": False})["can_terminate"])
-            self.assertEqual(self.post_json("/sessions/terminate/", {"pid": pid}).status_code, 404)
+            self.assertEqual(self._stop("/sessions/terminate/", pid, sessions.get(pid, {}).get("token", "нет")).status_code, 404)
 
     def test_replication_is_not_an_active_query(self):
         if self.victim.server_version < 100000:
@@ -111,5 +153,5 @@ class BackendControlIntegrationTests(PostgresTestCase):
             time.sleep(0.05)
 
         self.assertNotIn(pid, self._pids("/queries/active/", "queries"))
-        self.assertEqual(self.post_json("/queries/terminate/", {"pid": pid}).status_code, 404)
+        self.assertEqual(self._stop("/queries/terminate/", pid).status_code, 404)
         thread.join(5)

@@ -14,22 +14,23 @@ from django.http import JsonResponse
 from django.utils import timezone
 from psycopg2 import sql
 
-from db_statistics.job_locks import with_job_lock
-from db_statistics.models import DBConnection, MaintenanceJob
+from db_statistics.job_locks import submit_job, with_job_lock
+from db_statistics.models import MaintenanceJob
 from db_statistics.queries import maintenance_sql
 from db_statistics.views.audit import MAINTENANCE_OPERATION_LABELS, _backend_termination_audit_info, _maintenance_operation_audit_info, _write_audit
 from db_statistics.views.auth import _current_db_user, _destructive_action_permission_error, _require_payload_connection
+from db_statistics.views.distribution import count_distribution
 from db_statistics.views.helpers import _read_json_body
-from db_statistics.views.pool import ServerNotRespondingError, TargetServer, _fetch_db_row, _open_database_connection, _query_or_error, _safe_db_error_message
+from db_statistics.views.pool import NOT_RESPONDING_MESSAGE, QUERY_CANCELED_SQLSTATE, ServerNotRespondingError, TargetServer, _fetch_db_row, _open_database_connection, _query_or_error, _safe_db_error_message
 
 logger = logging.getLogger(__name__)
 
 
-def _stop_backend(request, *, require_active, invalid_pid_message, not_found_message, failed_message, success_message, audit_action_type, audit_label, cancel_only=False):
+def _stop_backend(request, *, kind, invalid_pid_message, not_found_message, failed_message, success_message, audit_action_type, audit_label, cancel_only=False):
     """Общая логика отмены запроса (cancel_only) и завершения сессии.
 
-    Различия — SQL-условие `state = 'active'` (запрос обязан быть активным,
-    сессию можно завершить в любом состоянии) и формулировки сообщений/аудита,
+    Различия — что именно показывала строка (kind: query, session, lock или idle_transaction,
+    см. performance_sql.backend_token_sql) и формулировки сообщений/аудита,
     поэтому текст сообщений передаётся вызывающей стороной, а не собирается
     здесь по шаблону (у "запроса" и "сессии" разный род в русском —
     "не найден"/"не найдена").
@@ -49,8 +50,12 @@ def _stop_backend(request, *, require_active, invalid_pid_message, not_found_mes
     except (TypeError, ValueError, OverflowError):
         return JsonResponse({"ok": False, "message": invalid_pid_message}, status=400)
 
-    stop_query = partial(maintenance_sql.stop_backend_sql, require_active=require_active, cancel_only=cancel_only)
-    row, error_response = _query_or_error(f"Не удалось {'отменить запрос' if cancel_only else 'завершить процесс'} с PID {pid}", lambda: _fetch_db_row(db_connection, stop_query, [pid]))
+    token = str(payload.get("token") or "")
+    if not token:
+        return JsonResponse({"ok": False, "message": "Страница устарела: обновите её и повторите действие"}, status=400)
+
+    stop_query = partial(maintenance_sql.stop_backend_sql, kind=kind, cancel_only=cancel_only)
+    row, error_response = _query_or_error(f"Не удалось {'отменить запрос' if cancel_only else 'завершить процесс'} с PID {pid}", lambda: _fetch_db_row(db_connection, stop_query, [pid, token]))
     if error_response:
         return error_response
 
@@ -93,8 +98,41 @@ def _stop_abandoned_run(db_connection, job_id):
         logger.warning("Не удалось прервать операцию job_id=%s на сервере: %s", job_id, exc)
 
 
-class _NoMaintenanceRightsError(Exception):
-    """Роль подключения не может обслуживать таблицу."""
+class _JobRefusedError(Exception):
+    """Операцию нельзя выполнять; текст исключения — причина для пользователя."""
+
+
+def _check_job_allowed(job):
+    """Между постановкой в очередь и запуском подключение могли удалить, а автора — отключить."""
+    if not job.connection.is_active:
+        raise _JobRefusedError("Операция не выполнена: подключение удалено")
+    if job.user and not job.user.is_active:
+        raise _JobRefusedError("Операция не выполнена: её автор отключён")
+
+
+_FAILURE_REASONS = {
+    "25006": "Сервер доступен только для чтения: это реплика",
+    "3F000": "Такой схемы больше нет",
+    "42501": "У роли подключения нет прав на эту операцию",
+    "42P01": "Такой таблицы больше нет",
+    "42704": "Такой таблицы больше нет",
+    "53100": "На сервере закончилось место на диске",
+    "53200": "Серверу не хватило памяти",
+    "55P03": "Таблица занята другой операцией: посмотрите вкладку «Блокировки»",
+    "57P01": "Сессию операции завершили на сервере",
+}
+
+
+def _failure_reason(exc, elapsed_seconds):
+    """Причина сбоя словами или None, если она видна только в журнале."""
+    if isinstance(exc, ServerNotRespondingError):
+        return NOT_RESPONDING_MESSAGE
+    if exc.pgcode == QUERY_CANCELED_SQLSTATE:
+        limit_seconds = settings.DB_BACKGROUND_STATEMENT_TIMEOUT_MS / 1000
+        if limit_seconds and elapsed_seconds >= limit_seconds:
+            return f"Превышен предел времени: {limit_seconds / 60:g} мин. Его задаёт DB_BACKGROUND_STATEMENT_TIMEOUT_MS"
+        return "Операцию отменили на сервере"
+    return _FAILURE_REASONS.get(exc.pgcode)
 
 
 def _stop_previous_run(cursor, job_id):
@@ -133,75 +171,85 @@ def _read_table_statistics(cursor, server, schema_name, table_name, analyzed_aft
     return row
 
 
+def _perform(job):
+    """Выполняет операцию задачи на целевом сервере. Возвращает (строки плана, статистика для окна результата)."""
+    operation, schema_name, table_name = job.operation, job.schema_name, job.table_name
+    # VACUUM запрещён внутри транзакции, поэтому autocommit включается
+    # сразу после открытия соединения, до выполнения запроса.
+    with _open_database_connection(job.connection, background=True) as connection:
+        connection.autocommit = True
+        with connection.cursor() as cursor:
+            _stop_previous_run(cursor, job.pk)
+            if operation == "row_distribution":
+                distribution = count_distribution(connection, schema_name, table_name, allow_estimate=False)
+                if distribution is None:
+                    raise _JobRefusedError("Выбранная таблица не найдена")
+                return [], distribution
+            return _perform_maintenance(cursor, TargetServer(connection), operation, schema_name, table_name)
+
+
+def _perform_maintenance(cursor, server, operation, schema_name, table_name):
+    table_identifier = sql.Identifier(schema_name, table_name)
+    analyzed_after = None
+    if operation != "explain_analyze":
+        cursor.execute(maintenance_sql.can_maintain_sql(server), [schema_name, table_name])
+        if cursor.fetchone() == (False,):
+            raise _JobRefusedError(f"Нет прав на обслуживание таблицы {schema_name}.{table_name} или её партиций: нужен их владелец или владелец базы")
+        cursor.execute("SELECT clock_timestamp()")
+        analyzed_after = cursor.fetchone()[0]
+    cursor.execute(maintenance_sql.operation_statement(operation, table_identifier))
+    details = [str(row[0]) for row in cursor.fetchmany(500)] if operation == "explain_analyze" else []
+    # После VACUUM принудительно обновляем оценки планировщика.
+    # В Greenplum/Greengage значения pg_stat_user_tables на
+    # coordinator без ANALYZE могут оставаться устаревшими.
+    if operation in {"vacuum", "vacuum_full"}:
+        cursor.execute(sql.SQL("ANALYZE {table}").format(table=table_identifier))
+    # Greenplum 6 после VACUUM FULL не сбрасывает счётчики сегментов: мёртвые строки остались бы на экране.
+    has_stale_counters = operation == "vacuum_full" and server.is_greenplum and server.version_num < 100000
+    row = None if has_stale_counters else _read_table_statistics(cursor, server, schema_name, table_name, analyzed_after)
+    if not row:
+        return details, None
+    last_vacuum = max(filter(None, row[2:4]), default=None)
+    last_analyze = max(filter(None, row[4:6]), default=None)
+    return details, {"live_rows": int(row[0]), "dead_rows": int(row[1]), "last_vacuum": last_vacuum and last_vacuum.isoformat(), "last_analyze": last_analyze and last_analyze.isoformat(), "is_estimate": True}
+
+
 def _submit_maintenance_job(job_id):
-    settings.MAINTENANCE_JOB_EXECUTOR.submit(_run_maintenance_operation, str(job_id))
+    # Подсчёт строк запускают и аналитики: в общей очереди он задерживал бы VACUUM администратора.
+    is_count = MaintenanceJob.objects.filter(pk=job_id, operation="row_distribution").exists()
+    submit_job(settings.DISTRIBUTION_JOB_EXECUTOR if is_count else settings.MAINTENANCE_JOB_EXECUTOR, _run_maintenance_operation, job_id)
 
 
 @with_job_lock
 def _run_maintenance_operation(job_id):
-    """Выполняет VACUUM/ANALYZE/EXPLAIN ANALYZE и обновляет состояние задачи."""
+    """Выполняет операцию над таблицей в фоне и обновляет состояние задачи."""
     close_old_connections()
     claimed = MaintenanceJob.objects.filter(pk=job_id, status="queued").update(status="running", message="Операция выполняется", started=timezone.now())
     if not claimed:
         close_old_connections()
         return
     job = MaintenanceJob.objects.select_related("connection", "user").get(pk=job_id)
-    connection_id = job.connection_id
     schema_name = job.schema_name
     table_name = job.table_name
     operation = job.operation
     username = job.user.login if job.user else "system"
-    db_connection = None
+    db_connection = job.connection
     started_at = time.monotonic()
     try:
-        db_connection = DBConnection.objects.get(pk=connection_id)
-        table_identifier = sql.Identifier(schema_name, table_name)
-        statement = maintenance_sql.operation_statement(operation, table_identifier)
-        # VACUUM запрещён внутри транзакции, поэтому autocommit включается
-        # сразу после открытия соединения, до выполнения запроса.
-        with _open_database_connection(db_connection, background=True) as connection:
-            connection.autocommit = True
-            with connection.cursor() as cursor:
-                server = TargetServer(connection)
-                _stop_previous_run(cursor, job_id)
-                analyzed_after = None
-                if operation != "explain_analyze":
-                    cursor.execute(maintenance_sql.can_maintain_sql(server), [schema_name, table_name])
-                    if cursor.fetchone() == (False,):
-                        raise _NoMaintenanceRightsError
-                    cursor.execute("SELECT clock_timestamp()")
-                    analyzed_after = cursor.fetchone()[0]
-                cursor.execute(statement)
-                details = [str(row[0]) for row in cursor.fetchmany(500)] if operation == "explain_analyze" else []
-                # После VACUUM принудительно обновляем оценки планировщика.
-                # В Greenplum/Greengage значения pg_stat_user_tables на
-                # coordinator без ANALYZE могут оставаться устаревшими.
-                if operation in {"vacuum", "vacuum_full"}:
-                    cursor.execute(sql.SQL("ANALYZE {table}").format(table=table_identifier))
-                # Greenplum 6 после VACUUM FULL не сбрасывает счётчики сегментов: мёртвые строки остались бы на экране.
-                has_stale_counters = operation == "vacuum_full" and server.is_greenplum and server.version_num < 100000
-                statistics_row = None if has_stale_counters else _read_table_statistics(cursor, server, schema_name, table_name, analyzed_after)
-                statistics = (
-                    {
-                        "live_rows": int(statistics_row[0]),
-                        "dead_rows": int(statistics_row[1]),
-                        "last_vacuum": max(filter(None, (statistics_row[2], statistics_row[3])), default=None).isoformat() if any((statistics_row[2], statistics_row[3])) else None,
-                        "last_analyze": max(filter(None, (statistics_row[4], statistics_row[5])), default=None).isoformat() if any((statistics_row[4], statistics_row[5])) else None,
-                        "is_estimate": True,
-                    }
-                    if statistics_row
-                    else None
-                )
-    except _NoMaintenanceRightsError:
-        result = {"status": "failed", "message": f"Нет прав на обслуживание таблицы {schema_name}.{table_name} или её партиций: нужен их владелец или владелец базы", "details": []}
+        _check_job_allowed(job)
+        details, statistics = _perform(job)
+    except _JobRefusedError as exc:
+        result = {"status": "failed", "message": str(exc), "details": []}
     except psycopg2.Error as exc:
-        if isinstance(exc, ServerNotRespondingError) and db_connection is not None:
+        if isinstance(exc, ServerNotRespondingError):
             _stop_abandoned_run(db_connection, job_id)
         # Routed through _safe_db_error_message (like every other DB-facing
         # endpoint) instead of the raw str(exc): the admin who owns this job
         # can still see the full driver error in the server log this logs to.
         action_description = f"Не удалось выполнить {MAINTENANCE_OPERATION_LABELS.get(operation, operation.upper())} для {schema_name}.{table_name}"
-        result = {"status": "failed", "message": _safe_db_error_message(action_description, exc), "details": []}
+        message = _safe_db_error_message(action_description, exc)
+        reason = _failure_reason(exc, time.monotonic() - started_at)
+        result = {"status": "failed", "message": f"{action_description}. {reason}" if reason else message, "details": []}
     except Exception:
         # This runs on a background thread (ThreadPoolExecutor) with no caller
         # waiting on the Future — anything other than psycopg2.Error used to
@@ -217,9 +265,6 @@ def _run_maintenance_operation(job_id):
 
     MaintenanceJob.objects.filter(pk=job_id).update(status=result["status"], message=result["message"], details=result.get("details", []), statistics=result.get("statistics"), duration_seconds=result["duration_seconds"], finished=timezone.now())
 
-    if db_connection is not None:
-        audit_info = _maintenance_operation_audit_info(operation, db_connection, schema_name, table_name, ("успешно завершено" if result["status"] == "completed" else "ошибка выполнения"), result.get("message") if result["status"] == "failed" else None)
-    else:
-        audit_info = "; ".join([f"Действие: {MAINTENANCE_OPERATION_LABELS.get(operation, operation.upper())}", f"ID подключения: {connection_id}", f"Схема: {schema_name}", f"Таблица: {table_name}", "Результат: ошибка выполнения", f"Ошибка: {result['message']}"])
+    audit_info = _maintenance_operation_audit_info(operation, db_connection, schema_name, table_name, ("успешно завершено" if result["status"] == "completed" else "ошибка выполнения"), result.get("message") if result["status"] == "failed" else None)
     _write_audit(operation, audit_info, username=username)
     close_old_connections()

@@ -53,10 +53,24 @@ docker run --rm -v db-stat-data:/data -v "$(pwd)":/backup alpine \
 docker start db-stat
 ```
 
+The `backup_db` command copies the database without stopping the application. It also verifies the copy, so it suits cron:
+
+```bash
+docker exec -u appuser db-stat python manage.py backup_db /app/data
+```
+
+The file `db-stat-<date>.sqlite3` appears in the data volume. Move it to another disk: `docker cp db-stat:/app/data/<file> .`. Keep `DB_CONNECTION_ENCRYPTION_KEY` separately: without it, connection passwords in the copy cannot be read.
+
+## Users and access
+
+- A superuser creates accounts in Django admin: http://localhost:8000/admin/ or the gear button next to the login.
+- The creator of a connection or a superuser grants access to it: the lock button next to the connection list.
+- Only the creator can edit or delete a connection. If they have left, a superuser assigns another one in Django admin, in the connection creator field.
+
 ## Common problems
 
 - **The page does not open.** Check `docker logs db-stat`. If port 8000 is busy, use `-p 8080:8000`.
-- **Stopping during VACUUM or a report.** Docker waits 10 seconds by default. Give the job more time: `docker stop -t 40 db-stat`. An interrupted job starts again after launch, and its previous run on the database server is terminated.
+- **Stopping during VACUUM or a report.** Docker waits 10 seconds by default. Give the job more time: `docker stop -t 40 db-stat`. An interrupted job starts again after launch, and its previous run on the database server is terminated. VACUUM FULL is not repeated.
 - **Other users' queries are not visible.** The connection role needs statistics rights: `GRANT pg_monitor TO <role>;` (PostgreSQL 10+, Greenplum/Greengage 7). On older versions only a superuser sees other users' queries.
 - **PgBouncer.** Connecting through it works, including `pool_mode = transaction`: the application sets its timeouts inside every transaction. The duration of VACUUM is then limited by the application itself and the lock wait limit does not apply, so a direct connection is more reliable for maintenance.
 - **Opening by the server IP.** Add to the `docker run` command (the container must be recreated): `-e ALLOWED_HOSTS=<ip>,localhost,127.0.0.1 -e CSRF_TRUSTED_ORIGINS=http://<ip>:8000`.
@@ -77,7 +91,12 @@ The full list is in [.env.example](../.env.example). Main ones:
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | If you open the application by a server IP or another name |
 | `CSRF_TRUSTED_ORIGINS` | derived from `ALLOWED_HOSTS` | Together with `ALLOWED_HOSTS`: full addresses with `http://` or `https://` |
 | `SECURE_PROXY_SSL_HEADER`, `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, `SECURE_SSL_REDIRECT` | `False` | Behind a reverse proxy with HTTPS set them to `True` |
+| `CLIENT_ADDRESS_HEADER` | empty | Behind a reverse proxy: the header with the client address, such as `X-Forwarded-For`. Without it, the login lockout after 5 wrong passwords is shared by all clients of the proxy |
+| `DB_BACKGROUND_STATEMENT_TIMEOUT_MS` | `600000` | Limit for VACUUM, ANALYZE and PDF sections. Raise it if VACUUM of large tables does not finish in 10 minutes; `0` means no limit |
 | `REPORT_RETENTION_DAYS` | `90` | How many days to keep finished PDF reports; `0` keeps them forever |
+| `METRICS_INTERVAL_SECONDS` | `300` | How often to poll connections for the history on the Server health tab; `0` turns it off |
+| `METRICS_RETENTION_DAYS` | `30` | How many days to keep metric history and closed events |
+| `ALERT_WEBHOOK_URL` | empty | Where to send critical events and their end: an incoming webhook of Slack, Mattermost or Rocket.Chat |
 | `LANGUAGE_CODE` | `ru` | Default interface language: `ru` or `en` |
 | `GUNICORN_WORKERS` | `3` | Number of worker processes in the container |
 | `GUNICORN_THREADS` | `8` | Threads per process: spare threads keep a hung database server from occupying them all |
@@ -172,8 +191,10 @@ E2E_PG_PASSWORD=... python -m pytest tests/e2e -q
 
 Service commands:
 
+- `python manage.py backup_db <file or directory>` — a verified copy of the application database without stopping it.
+- `python manage.py purge_audit --older-than-days 365` — how many old audit records can be deleted; with `--yes` it deletes them. The log is never cleaned automatically.
 - `python manage.py encrypt_connection_passwords` — run once to encrypt connection passwords stored in plain text after an upgrade from an old version. Safe to repeat.
-- `python manage.py recover_maintenance_jobs` — requeue interrupted background jobs (VACUUM/ANALYZE, PDF reports) after an abrupt stop. Happens automatically in Docker and with `runserver`.
+- `python manage.py recover_maintenance_jobs` — requeue interrupted background jobs (VACUUM/ANALYZE, PDF reports) after an abrupt stop. VACUUM FULL and operations older than an hour are not repeated: they are marked as failed. Happens automatically in Docker and with `runserver`.
 
 ## Make commands
 

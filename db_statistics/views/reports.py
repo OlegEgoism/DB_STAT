@@ -18,14 +18,14 @@ from django.utils import timezone, translation
 from django.utils.translation import gettext as _, pgettext
 from django.views.decorators.http import require_http_methods
 
-from db_statistics.job_locks import with_job_lock
+from db_statistics.job_locks import submit_job, with_job_lock
 from db_statistics.models import ReportJob
 from db_statistics.queries import report_sql
 from db_statistics.views.audit import _connection_audit_fields, _format_audit_details, _write_audit
 from db_statistics.views.auth import _current_db_user, _require_payload_connection
 from db_statistics.views.formatting import _format_bytes, _format_local_datetime
 from db_statistics.views.helpers import _read_json_body
-from db_statistics.views.pool import _fetch_db_rows, _safe_db_error_message
+from db_statistics.views.pool import SectionReader, _safe_db_error_message
 
 logger = logging.getLogger(__name__)
 _report_job_schema_lock = Lock()
@@ -88,7 +88,7 @@ def _serialize_report_job(job):
 
 
 def _submit_report_job(job_id):
-    settings.REPORT_JOB_EXECUTOR.submit(_run_report_job, str(job_id))
+    submit_job(settings.REPORT_JOB_EXECUTOR, _run_report_job, job_id)
 
 
 @with_job_lock
@@ -99,6 +99,10 @@ def _run_report_job(job_id):
         close_old_connections()
         return
     job = ReportJob.objects.select_related("connection", "user").get(pk=job_id)
+    if not job.connection.is_active:
+        ReportJob.objects.filter(pk=job_id).update(status="failed", message="Отчёт не сформирован: подключение удалено", finished=timezone.now())
+        close_old_connections()
+        return
     started_at = time.monotonic()
     try:
         # Язык отчёта задан при постановке задачи; весь текст PDF и итоговое сообщение формируются на нём.
@@ -159,9 +163,9 @@ def _text(value, limit=500):
     return escape(value[:limit] + ("…" if len(value) > limit else ""))
 
 
-def _collect(db_connection, title, query, params=None):
+def _collect(source, title, query, params=None):
     try:
-        return _fetch_db_rows(db_connection, query, params, background=True), None
+        return source.fetch(query, params), None
     except psycopg2.Error as exc:
         message = _("Не удалось собрать раздел «{title}»").format(title=title)
         if translation.get_language() == "en":
@@ -171,12 +175,17 @@ def _collect(db_connection, title, query, params=None):
 
 
 def _report_sections(db_connection):
+    with SectionReader(db_connection, background=True) as source:
+        return _collect_sections(db_connection, source)
+
+
+def _collect_sections(db_connection, source):
     definitions = [
         (_("Общая информация"), report_sql.report_general_info_sql, None, [_("Версия"), _("База данных"), _("Размер"), _("Кодировка"), _("Часовой пояс"), _("Запуск"), _("Время работы"), _("Подключения"), _("Максимум подключений"), _("Сессий без доступа к запросам")]),
         (_("Размеры схем"), report_sql.report_schema_sizes_sql, None, [_("Схема"), _("Владелец"), _("Таблиц"), _("Байт"), _("Размер")]),
         (
             _("Сводка производительности"),
-            report_sql.REPORT_PERFORMANCE_SUMMARY_SQL,
+            report_sql.report_performance_summary_sql,
             None,
             [
                 _("Подключения"),
@@ -211,7 +220,7 @@ def _report_sections(db_connection):
         (_("Пользователи"), report_sql.REPORT_USERS_SQL, None, [_("Пользователь"), _("Вход"), "Superuser", _("Создание БД"), _("Создание ролей"), _("Лимит")]),
         (_("Группы"), report_sql.REPORT_GROUPS_SQL, None, [_("Группа"), _("Участников"), _("Участники")]),
     ]
-    extension_rows, _extension_warning = _collect(db_connection, "pg_stat_statements", report_sql.REPORT_PG_STAT_STATEMENTS_CHECK_SQL)
+    extension_rows, _extension_warning = _collect(source, "pg_stat_statements", report_sql.REPORT_PG_STAT_STATEMENTS_CHECK_SQL)
     if extension_rows:
         definitions.append((_("Ресурсоёмкие запросы"), report_sql.REPORT_EXPENSIVE_QUERIES_SQL, None, [_("Вызовов"), _("Общее время, мс"), _("Среднее время, мс"), _("Строк"), "SQL"]))
     if db_connection.is_greenplum_compatible:
@@ -224,7 +233,7 @@ def _report_sections(db_connection):
         if query is None:
             sections.append({"title": title, "headers": headers, "rows": [[_("Не применимо для PostgreSQL")]], "warning": None})
             continue
-        rows, warning = _collect(db_connection, title, query, params)
+        rows, warning = _collect(source, title, query, params)
         if title == _("Общая информация") and rows:
             row = list(rows[0])
             row[2] = _format_bytes(int(row[2] or 0))

@@ -12,8 +12,9 @@ from django.utils.translation import gettext as _
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods
 
-from db_statistics.auth_backends import begin_login_attempt, clear_login_failures, confirm_failed_login
+from db_statistics.auth_backends import begin_login_attempt, clear_login_failures, client_address, confirm_failed_login
 from db_statistics.cleanup import cleanup_if_due
+from db_statistics.job_recovery import cancel_queued_jobs
 from db_statistics.models import DBAudit, DBConnection, DBFavorite, DBPaginationSettings, DBUser
 from db_statistics.views.audit import _audit_action_label, _audit_username, _connection_audit_info, _favorite_audit_info, _write_audit
 from db_statistics.views.auth import (
@@ -102,22 +103,22 @@ def login(request):
             error = _("Время сессии должно быть от {min_minutes} минут до {max_hours} часов").format(min_minutes=settings.MIN_SESSION_DURATION_MINUTES, max_hours=settings.MAX_SESSION_DURATION_HOURS)
         else:
             candidate = DBUser.objects.filter(Q(login=identifier_value) | Q(email=identifier_value), is_active=True).first()
-            attempt_number, lockout_until = begin_login_attempt(candidate) if candidate else (0, None)
+            attempt_number, lockout_until = begin_login_attempt(candidate, client_address(request)) if candidate else (0, None)
             if candidate and not attempt_number:
                 error = _lockout_message(lockout_until)
             elif candidate and candidate.check_password(password_value):
                 db_user = candidate
-                clear_login_failures(db_user)
+                clear_login_failures(db_user, client_address(request))
             else:
                 error = invalid_credentials_message
                 if not candidate:
                     # Та же работа, что и при проверке пароля: по времени ответа нельзя узнать, есть ли такой логин.
                     DBUser().set_password(password_value)
                 else:
-                    lockout_until = confirm_failed_login(candidate, attempt_number)
+                    lockout_until = confirm_failed_login(candidate, client_address(request), attempt_number)
                     if lockout_until:
                         error = _lockout_message(lockout_until)
-                    _write_audit("login", f"Неудачная попытка входа: login={candidate.login}; email={candidate.email}; попытка №{attempt_number}", db_user=candidate)
+                    _write_audit("login", f"Неудачная попытка входа: login={candidate.login}; email={candidate.email}; попытка №{attempt_number}; клиент: {client_address(request)}", db_user=candidate)
 
         if not error and db_user:
             request.session.cycle_key()
@@ -128,7 +129,7 @@ def login(request):
             # В этом же запросе мог быть закэширован «нет пользователя» до входа.
             request.__dict__.pop("_db_stat_current_user", None)
             cleanup_if_due()
-            _write_audit("login", f"Пользователь вошёл в приложение: login={db_user.login}; email={db_user.email}; role={db_user.role}; session_duration={session_duration_seconds}s", db_user=db_user)
+            _write_audit("login", f"Пользователь вошёл в приложение: login={db_user.login}; email={db_user.email}; role={db_user.role}; session_duration={session_duration_seconds}s; клиент: {client_address(request)}", db_user=db_user)
             return redirect("home")
 
     return render(
@@ -411,10 +412,17 @@ def connections(request):
 
     lookup = {"name": str(payload["name"]).strip(), "host": str(payload["host"]).strip(), "port": port, "database": str(payload["database"]).strip(), "username": defaults["username"]}
     existing_connection = DBConnection.objects.filter(**lookup).first()
-    if existing_connection and existing_connection.created_user_id is not None and (not db_user or existing_connection.created_user_id != db_user.pk):
+    # Удаление стирает пароль и доступы. Подключение, отключённое в Django admin, их сохраняет и остаётся за создателем.
+    was_deleted = bool(existing_connection and not existing_connection.is_active and not existing_connection.password and not existing_connection.dbuser_set.exists())
+    if existing_connection and not was_deleted and existing_connection.created_user_id is not None and (not db_user or existing_connection.created_user_id != db_user.pk):
         return _connection_edit_permission_error()
 
+    if was_deleted:
+        # Запись удалённого подключения занимает уникальное имя, поэтому используется она же, но без прежних пароля и доступов.
+        defaults = {"password": "", **defaults, "created_user": db_user}
+        existing_connection.dbuser_set.clear()
     connection, created = DBConnection.objects.update_or_create(defaults=defaults, **lookup)
+    created = created or was_deleted
     if db_user:
         if created or connection.created_user_id is None:
             connection.created_user = db_user
@@ -506,7 +514,10 @@ def delete_connection(request):
 
     audit_info = _connection_audit_info("Удаление подключения", connection)
     connection.is_active = False
-    connection.save(update_fields=["is_active", "updated"])
+    connection.password = ""
+    connection.save(update_fields=["is_active", "password", "updated"])
+    connection.dbuser_set.clear()
+    cancel_queued_jobs(connection)
     _close_connection_pools_for(connection.pk)
     _write_audit("connection_delete", audit_info, db_user=db_user)
     return JsonResponse({"ok": True, "message": f"Подключение {connection.name} удалено"})

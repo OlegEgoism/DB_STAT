@@ -5,9 +5,11 @@ from contextlib import closing
 from unittest import mock
 
 import psycopg2
+from django.conf import settings
+from django.test import override_settings
 
-from db_statistics.models import DBConnection, MaintenanceJob
-from db_statistics.tests.pg_base import SCHEMA, PostgresTestCase
+from db_statistics.models import DBConnection, DBUser, MaintenanceJob
+from db_statistics.tests.pg_base import PASSWORD, SCHEMA, PostgresTestCase
 from db_statistics.views import pool
 from db_statistics.views.maintenance import _run_maintenance_operation, _stop_previous_run
 from db_statistics.views.pool import _close_connection_pools_for, _fetch_db_row, _get_connection_pool, _open_database_connection
@@ -77,6 +79,28 @@ class ForeignTableRightsTests(PostgresTestCase):
 
 
 class JobAndPoolIntegrationTests(PostgresTestCase):
+    def _run_vacuum(self, table):
+        job = MaintenanceJob.objects.create(connection=self.connection, operation="vacuum", schema_name=SCHEMA, table_name=table)
+        _run_maintenance_operation(str(job.pk))
+        job.refresh_from_db()
+        self.assertEqual(job.status, "failed")
+        return job.message
+
+    def test_reason_of_failure_is_shown(self):
+        self.assertIn("Такой таблицы больше нет", self._run_vacuum("no_such_table"))
+
+        with closing(self._target_connection()) as holder, holder.cursor() as cursor:
+            cursor.execute(f"BEGIN; LOCK TABLE {SCHEMA}.orders IN ACCESS EXCLUSIVE MODE")
+            with override_settings(DB_BACKGROUND_LOCK_TIMEOUT_MS=300):
+                self.assertIn("Таблица занята другой операцией", self._run_vacuum("orders"))
+            with override_settings(DB_BACKGROUND_LOCK_TIMEOUT_MS=0, DB_BACKGROUND_STATEMENT_TIMEOUT_MS=600):
+                self.assertIn("Превышен предел времени", self._run_vacuum("orders"))
+
+    def test_overview_shows_timeouts_of_the_server(self):
+        settings_by_key = {item["key"]: item["value"] for item in self.post_json("/databases/overview/").json()["basic_settings"]}
+
+        self.assertEqual((settings_by_key["statement_timeout"], settings_by_key["lock_timeout"]), ("0", "0"))
+
     def test_result_shows_statistics_after_vacuum(self):
         with closing(self._target_connection()) as connection, connection.cursor() as cursor:
             cursor.execute(f"CREATE TABLE {SCHEMA}.bloated AS SELECT g AS id FROM generate_series(1, 5000) g")
@@ -148,6 +172,69 @@ class JobAndPoolIntegrationTests(PostgresTestCase):
             self.assertEqual(_fetch_db_row(self.connection, "SELECT pg_backend_pid()")[0], pid)
             with mock.patch.object(pool, "IDLE_CHECK_TIMEOUT_SECONDS", 0):
                 self.assertNotEqual(_fetch_db_row(self.connection, "SELECT pg_backend_pid()")[0], pid)
+
+
+class SharedJobsTests(PostgresTestCase):
+    """Администраторы видят операции друг друга, не запускают их дважды и могут отменить."""
+
+    def setUp(self):
+        super().setUp()
+        self.colleague = DBUser.objects.create_user("it_colleague", "colleague@example.com", PASSWORD, role=settings.ADMIN_ROLE)
+        self.colleague.connections.add(self.connection)
+        DBUser.objects.filter(pk=self.user.pk).update(role=settings.ADMIN_ROLE)
+
+    def _start(self, operation="vacuum"):
+        with mock.patch("db_statistics.views.administration._submit_maintenance_job"):
+            return self.post_json("/maintenance/operation/", {"schema_name": SCHEMA, "table_name": "orders", "operation": operation})
+
+    def test_job_is_shared_and_not_started_twice(self):
+        job_id = self._start().json()["job"]["id"]
+        self.client.logout()
+        self._login("it_colleague")
+
+        repeated = self._start()
+        self.assertEqual(repeated.status_code, 409)
+        self.assertIn(self.user.login, repeated.json()["message"])
+        self.assertEqual(self._start("analyze").status_code, 202)
+        jobs = {job["id"]: job["is_own"] for job in self.post_json("/maintenance/jobs/").json()["jobs"]}
+        self.assertIs(jobs[job_id], False)
+
+        self.assertEqual(self.post_json("/maintenance/cancel/", {"job_id": job_id}).status_code, 200)
+        self.assertEqual(MaintenanceJob.objects.get(pk=job_id).status, "failed")
+        self.assertEqual(self.post_json("/maintenance/cancel/", {"job_id": job_id}).status_code, 409)
+
+    def test_analyst_sees_and_cancels_only_own_jobs(self):
+        job_id = self._start().json()["job"]["id"]
+        DBUser.objects.filter(pk=self.colleague.pk).update(role="Аналитик")
+        self.client.logout()
+        self._login("it_colleague")
+
+        self.assertEqual(self.post_json("/maintenance/jobs/").json()["jobs"], [])
+        self.assertEqual(self.post_json("/maintenance/cancel/", {"job_id": job_id}).status_code, 404)
+
+    def test_running_operation_is_cancelled_on_the_server(self):
+        job_id = self._start("explain_analyze").json()["job"]["id"]
+        MaintenanceJob.objects.filter(pk=job_id).update(status="running")
+        session = self._target_connection()
+        self.addCleanup(session.close)
+        errors = []
+
+        def run():
+            try:
+                with session.cursor() as cursor:
+                    cursor.execute(f"SET application_name = 'db-stat-job-{job_id}'")
+                    cursor.execute("SELECT pg_sleep(20)")
+            except psycopg2.Error as exc:
+                errors.append(exc.pgcode)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while self.post_json("/maintenance/cancel/", {"job_id": job_id}).status_code != 200:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.1)
+        thread.join(5)
+        self.assertEqual(errors, ["57014"])
 
 
 class EncodingIntegrationTests(PostgresTestCase):

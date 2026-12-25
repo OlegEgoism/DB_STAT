@@ -3,13 +3,20 @@
 from psycopg2 import sql
 
 from db_statistics.queries.common import partitions_sql, table_stats_source
-from db_statistics.queries.performance_sql import user_backend_sql, wait_columns_sql
+from db_statistics.queries.performance_sql import backend_token_sql, blocking_pairs_sql, user_backend_sql, wait_columns_sql
 
 
-def stop_backend_sql(server, *, require_active, cancel_only=False):
-    """Отмена запроса (cancel_only) или завершение всей сессии; require_active ограничивает только активными запросами."""
+def stop_backend_sql(server, *, kind, cancel_only=False):
+    """Отмена запроса (cancel_only) или завершение всей сессии.
+
+    kind — что пользователь видел в строке; если сессия с тех пор занялась другим, она не найдётся.
+    """
     function = "pg_cancel_backend" if cancel_only else "pg_terminate_backend"
-    active_clause = "\n          AND activity.state = 'active'" if require_active else ""
+    lock_clause = ""
+    if kind == "lock":
+        # Сессия может держать блокировку и между транзакциями, поэтому проверяется не транзакция, а само ожидание.
+        lock_clause = f"\n          AND activity.pid IN (SELECT unnest(ARRAY[pairs.blocked_pid, pairs.blocker_pid]) FROM ({blocking_pairs_sql(server)}) AS pairs)"
+        kind = "session"
     return f"""
         SELECT
             pg_catalog.{function}(activity.pid),
@@ -31,7 +38,8 @@ def stop_backend_sql(server, *, require_active, cancel_only=False):
         FROM pg_catalog.pg_stat_activity AS activity
         WHERE activity.pid = %s
           AND activity.pid <> pg_backend_pid()
-          AND {user_backend_sql(server)}{active_clause};
+          AND {backend_token_sql(kind, "activity")} = %s
+          AND {user_backend_sql(server)}{lock_clause};
     """
 
 
@@ -82,6 +90,14 @@ STOP_PREVIOUS_RUN_SQL = """
         SELECT pg_terminate_backend(pid)
         FROM pg_catalog.pg_stat_activity
         WHERE application_name = %s AND pid <> pg_backend_pid();
+"""
+
+
+# Операция задачи: её сессию узнают по имени приложения.
+CANCEL_RUN_SQL = """
+        SELECT pg_cancel_backend(pid)
+        FROM pg_catalog.pg_stat_activity
+        WHERE application_name = %s AND state = 'active' AND pid <> pg_backend_pid();
 """
 
 

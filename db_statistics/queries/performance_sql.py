@@ -8,6 +8,19 @@ IDLE_IN_TRANSACTION_STATES = ("idle in transaction", "idle in transaction (abort
 
 MAX_RELATION_NAMES = 3
 
+_TOKEN_COLUMNS = {"query": "{alias}.state, extract(epoch FROM {alias}.query_start)", "session": "NULL::text", "idle_transaction": "{alias}.state LIKE 'idle in transaction%%', extract(epoch FROM {alias}.xact_start)"}
+
+
+def backend_token_sql(kind, alias):
+    """Отпечаток того, что показывает строка: сессия (session), запрос (query) или простаивающая транзакция.
+
+    Кнопка отправляет его вместе с PID. Пока открыто окно подтверждения, сессия может заняться другой работой,
+    а сервер — выдать тот же PID новой сессии: тогда отпечаток не совпадёт и посторонняя работа не пострадает.
+    """
+    # Не md5(): на серверах в режиме FIPS она запрещена. usesysid и datid видны и роли без pg_read_all_stats.
+    return f"concat_ws('|', '{kind}', {alias}.usesysid, {alias}.datid, extract(epoch FROM {alias}.backend_start), {_TOKEN_COLUMNS[kind].format(alias=alias)})"
+
+
 ACTIVE_QUERIES_SQL = f"""
         WITH locked_relations AS (
             -- Запрос к партиционированной таблице блокирует тысячи партиций: показываются первые имена и число остальных.
@@ -25,7 +38,9 @@ ACTIVE_QUERIES_SQL = f"""
                     ON relation.oid = locks.relation
                 JOIN pg_catalog.pg_namespace AS namespace
                     ON namespace.oid = relation.relnamespace
-                WHERE relation.relkind NOT IN ('i', 'I')
+                -- Номер объекта из другой базы здесь мог бы совпасть с посторонней таблицей.
+                WHERE locks.database IN (0, (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))
+                  AND relation.relkind NOT IN ('i', 'I')
             ) AS names
             GROUP BY pid
         )
@@ -35,7 +50,8 @@ ACTIVE_QUERIES_SQL = f"""
             COALESCE(locked_relations.relation_name, '—') AS relation_name,
             activity.state,
             GREATEST(now() - activity.query_start, INTERVAL '0 seconds') AS duration,
-            activity.query
+            activity.query,
+            {backend_token_sql("query", "activity")} AS token
         FROM pg_catalog.pg_stat_activity AS activity
         LEFT JOIN locked_relations
             ON locked_relations.pid = activity.pid
@@ -89,7 +105,9 @@ def sessions_sql(server):
             now() - backend_start AS session_duration,
             CASE WHEN query_start IS NULL THEN NULL ELSE now() - query_start END AS query_duration,
             query,
-            {user_backend_sql(server)} AS can_terminate
+            {user_backend_sql(server)} AS can_terminate,
+            {backend_token_sql("session", "activity")} AS token,
+            {"EXISTS (SELECT 1 FROM pg_catalog.pg_locks AS locks WHERE locks.pid = activity.pid AND locks.locktype = 'resource queue' AND NOT locks.granted)" if server.is_greenplum else "FALSE"} AS waits_for_resources
         FROM pg_catalog.pg_stat_activity AS activity
         WHERE (%s = '' OR usename ILIKE %s ESCAPE '!')
           AND (%s = '' OR state = %s)
@@ -223,7 +241,9 @@ def blocking_pairs_sql(server):
 def blocking_locks_sql(server):
     """Текст запроса вкладки «Блокировки» с фильтрами по пользователям."""
     return f"""
-        SELECT blocked_pid, blocked_user, blocked_duration, blocked_query, blocker_pid, blocker_user, blocker_duration, blocker_query
+        SELECT blocked_pid, blocked_user, blocked_duration, blocked_query, blocker_pid, blocker_user, blocker_duration, blocker_query,
+            (SELECT {backend_token_sql("session", "activity")} FROM pg_catalog.pg_stat_activity AS activity WHERE activity.pid = blocked_pid) AS blocked_token,
+            (SELECT {backend_token_sql("session", "activity")} FROM pg_catalog.pg_stat_activity AS activity WHERE activity.pid = blocker_pid) AS blocker_token
         FROM ({blocking_pairs_sql(server)}) AS pairs
         WHERE (%s = '' OR blocked_user ILIKE %s ESCAPE '!')
           AND (%s = '' OR blocker_user ILIKE %s ESCAPE '!')
@@ -240,8 +260,9 @@ IDLE_TRANSACTIONS_SQL = f"""
             state,
             now() - xact_start AS transaction_duration,
             now() - state_change AS idle_duration,
-            query
-        FROM pg_catalog.pg_stat_activity
+            query,
+            {backend_token_sql("idle_transaction", "activity")} AS token
+        FROM pg_catalog.pg_stat_activity AS activity
         WHERE state IN {IDLE_IN_TRANSACTION_STATES}
           AND (%s = '' OR usename ILIKE %s ESCAPE '!')
         -- У транзакции, прерванной ошибкой, сервер стирает xact_start.

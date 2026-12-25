@@ -17,6 +17,7 @@ import psycopg2
 import psycopg2.errors
 import psycopg2.extensions
 from django.conf import settings
+from django.core.cache import cache
 from django.http import JsonResponse
 from psycopg2.pool import PoolError, ThreadedConnectionPool
 
@@ -106,6 +107,7 @@ class _TargetConnection(psycopg2.extensions.connection):
 
     has_startup_timeouts = True
     transaction_timeouts = None
+    is_greenplum = None
 
     def limit_transaction(self):
         """Задаёт таймауты до конца текущей транзакции, если они не приняты при подключении."""
@@ -347,6 +349,34 @@ def _connection_kwargs(host, port, database, username, password, ssl=True):
     }
 
 
+_SERVER_TIMEOUTS_CACHE_SECONDS = 300
+
+
+def _server_timeouts(db_connection):
+    """Таймауты, которые сервер задаёт роли подключения; «—», если узнать их не удалось.
+
+    В соединениях пула действуют таймауты самого приложения, и сервер возвращает их же (в том числе в reset_val).
+    Поэтому значения читаются отдельным соединением без этих параметров и запоминаются на несколько минут.
+    """
+    kwargs = _connection_kwargs(db_connection.host, db_connection.port, db_connection.database, db_connection.username, db_connection.get_password())
+    cache_key = "server_timeouts:" + hashlib.sha256(repr(_pool_key(db_connection, True)).encode()).hexdigest()
+    timeouts = cache.get(cache_key)
+    if timeouts:
+        return timeouts
+    del kwargs["options"]
+    try:
+        with closing(_connect_to_any_address(lambda address: psycopg2.connect(**{**kwargs, **address}), kwargs["host"], db_connection.port)) as connection, _client_timeout(settings.CONNECTION_TIMEOUT_SECONDS):
+            connection.autocommit = True
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT name, current_setting(name) FROM pg_catalog.pg_settings WHERE name IN ('statement_timeout', 'lock_timeout')")
+                timeouts = dict(cursor.fetchall())
+    except psycopg2.Error as exc:
+        logger.warning("Не удалось прочитать таймауты сервера: %s", exc)
+        return {"statement_timeout": "—", "lock_timeout": "—"}
+    cache.set(cache_key, timeouts, _SERVER_TIMEOUTS_CACHE_SECONDS)
+    return timeouts
+
+
 def _test_connection_params(host, port, database, username, password, ssl):
     """Проверяет подключение по переданным параметрам."""
     kwargs = _connection_kwargs(host, port, database, username, password, ssl)
@@ -368,12 +398,15 @@ class TargetServer:
         self._connection = connection
         self.version_num = connection.server_version
 
-    @cached_property
+    @property
     def is_greenplum(self):
-        with self._connection.cursor() as cursor:
-            cursor.execute("SELECT version()")
-            version = cursor.fetchone()[0].lower()
-        return "greenplum" in version or "greengage" in version
+        """Тип сервера за время соединения не меняется, поэтому версия спрашивается один раз на соединение."""
+        if self._connection.is_greenplum is None:
+            with self._connection.cursor() as cursor:
+                cursor.execute("SELECT version()")
+                version = cursor.fetchone()[0].lower()
+            self._connection.is_greenplum = "greenplum" in version or "greengage" in version
+        return self._connection.is_greenplum
 
     @cached_property
     def locked_relations(self):
@@ -566,6 +599,52 @@ def _execute_and_fetch(connection, queries):
             # LOCAL: действует до конца транзакции. psycopg2 продолжает отправлять запросы в UTF-8.
             cursor.execute("SET LOCAL client_encoding TO 'SQL_ASCII'")
         return run()
+
+
+class SectionReader:
+    """Читает независимые разделы через одно соединение: ошибка одного раздела не мешает остальным.
+
+    Отдельное соединение и его настройка на каждый раздел отчёта давали больше 200 обращений к серверу:
+    на медленной сети он строился в несколько раз дольше. Транзакция у каждого раздела своя, после обрыва
+    следующий раздел получает новое соединение.
+    """
+
+    def __init__(self, db_connection, *, background=False):
+        self._background = background
+        self._db_connection = db_connection
+        self._context = None
+        self._connection = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self._close()
+
+    def _close(self, exc=None):
+        context, self._context, self._connection = self._context, None, None
+        if context is None:
+            return
+        try:
+            context.__exit__(type(exc) if exc else None, exc, exc.__traceback__ if exc else None)
+        except psycopg2.Error:
+            pass  # та же ошибка, о ней уже сообщил fetch
+
+    def fetch(self, query, params=None):
+        if self._connection is None:
+            context = _open_database_connection(self._db_connection, background=self._background)
+            self._connection = context.__enter__()
+            self._context = context
+        try:
+            rows = _execute_and_fetch(self._connection, [(query, params)])[0]
+            self._connection.commit()
+            return rows
+        except psycopg2.Error as exc:
+            if isinstance(exc, ServerNotRespondingError) or self._connection.closed:
+                self._close(exc)
+            else:
+                self._connection.rollback()
+            raise
 
 
 def _fetch_db_rows(db_connection, query, params=None, background=False):

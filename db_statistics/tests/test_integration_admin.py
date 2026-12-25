@@ -25,7 +25,8 @@ class AdminActionsIntegrationTests(PostgresTestCase):
                 cursor.execute("SELECT 1")
                 cursor.fetchone()
             # Сессия открыта внутри транзакции и простаивает: именно такие объект терминирует вкладка.
-            response = self.post_json("/transactions/terminate/", {"pid": holder_pid})
+            token = next(item["token"] for item in self.post_json("/transactions/idle/").json()["transactions"] if item["pid"] == holder_pid)
+            response = self.post_json("/transactions/terminate/", {"pid": holder_pid, "token": token})
         finally:
             try:
                 holder.close()

@@ -112,8 +112,10 @@
                     <div>
                         <strong id="backendTerminationModalMessage" data-i18n-skip>Подтвердите завершение процесса.</strong>
                         <span id="backendTerminationModalNote">Операция может прервать выполняющуюся работу пользователя.</span>
+                        <span class="mt-2">Подключение: <b id="backendTerminationModalConnection" data-i18n-skip></b></span>
                     </div>
                 </div>
+                <pre class="sql-view-text sql-view-text--short mt-3 mb-0" id="backendTerminationModalSql" data-i18n-skip hidden></pre>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
@@ -121,6 +123,47 @@
                     <i class="fas fa-stop-circle me-1" aria-hidden="true"></i>
                     <span id="backendTerminationConfirmLabel">Завершить</span>
                 </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+
+<!-- ========== CONNECTION ACCESS MODAL ========== -->
+<div class="modal fade" id="connectionAccessModal" tabindex="-1" aria-labelledby="connectionAccessModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="connectionAccessModalTitle"><i class="fas fa-user-lock me-2" aria-hidden="true"></i>Доступ к подключению <span id="connectionAccessName" data-i18n-skip></span></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+            </div>
+            <div class="modal-body">
+                <p class="text-muted small">Отмеченные пользователи видят это подключение. Аналитик только смотрит, Администратор ещё завершает сессии и запускает обслуживание.</p>
+                <div id="connectionAccessList" data-i18n-skip></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+                <button type="button" class="btn btn-primary" id="connectionAccessSaveBtn">Сохранить</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+
+<!-- ========== SQL TEXT MODAL ========== -->
+<div class="modal fade" id="sqlViewModal" tabindex="-1" aria-labelledby="sqlViewModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="sqlViewModalTitle"><i class="fas fa-code me-2" aria-hidden="true"></i>Текст запроса</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+            </div>
+            <div class="modal-body">
+                <pre class="sql-view-text mb-0" id="sqlViewText" tabindex="0" data-i18n-skip></pre>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Закрыть</button>
+                <button type="button" class="btn btn-primary" id="sqlViewCopyBtn"><i class="fas fa-copy me-1" aria-hidden="true"></i>Копировать</button>
             </div>
         </div>
     </div>
@@ -189,7 +232,7 @@
     <div id="liveToast" class="toast" role="alert" aria-live="assertive" aria-atomic="true">
         <div class="d-flex">
             <div class="toast-body" id="toastMessage" data-i18n-skip></div>
-            <button type="button" class="btn-close me-2 m-auto" data-bs-dismiss="toast"></button>
+            <button type="button" class="btn-close me-2 m-auto" data-bs-dismiss="toast" aria-label="Закрыть"></button>
         </div>
     </div>
 </div>

@@ -52,6 +52,78 @@ def table_stats_source(server):
     return _GREENPLUM_TABLE_STATS_SQL if server.is_greenplum else "pg_catalog.pg_stat_user_tables"
 
 
+# Таблицы и индексы читают сегменты, поэтому счётчик обращений координатора почти всегда ноль. Один запрос
+# увеличивает счётчик на каждом сегменте, где выполнялся, поэтому берётся максимум по сегментам, а не сумма.
+_GREENPLUM_TABLE_SCANS_SQL = """(
+            SELECT
+                COALESCE(index_info.indrelid, measured.relid) AS relid,
+                MAX(CASE WHEN index_info.indexrelid IS NULL THEN measured.scans END) AS seq_scan,
+                SUM(CASE WHEN index_info.indexrelid IS NOT NULL THEN measured.scans END)::bigint AS idx_scan
+            FROM (
+                SELECT relid, MAX(scans) AS scans
+                FROM (
+                    SELECT segment_class.oid AS relid, pg_stat_get_numscans(segment_class.oid) AS scans, random() AS keep_on_segment
+                    FROM gp_dist_random('pg_catalog.pg_class') AS segment_class
+                    WHERE segment_class.relkind IN ('r', 'm', 'i')
+                ) AS copies
+                GROUP BY relid
+            ) AS measured
+            LEFT JOIN pg_catalog.pg_index AS index_info
+                ON index_info.indexrelid = measured.relid
+            GROUP BY 1
+        )"""
+
+
+def table_scans_source(server):
+    """Число чтений таблиц целиком и по индексам для FROM: relid, seq_scan, idx_scan."""
+    return _GREENPLUM_TABLE_SCANS_SQL if server.is_greenplum else "pg_catalog.pg_stat_user_tables"
+
+
+# Данные читают и пишут сегменты: у координатора доля попаданий в кэш всегда почти 100 %, а вставленных строк почти нет.
+# Транзакции считает координатор: на сегментах одна и та же транзакция учтена на каждом.
+_GREENPLUM_DATABASE_COUNTERS = {
+    "blks_fetched": "pg_stat_get_db_blocks_fetched",
+    "blks_hit": "pg_stat_get_db_blocks_hit",
+    "tup_returned": "pg_stat_get_db_tuples_returned",
+    "tup_fetched": "pg_stat_get_db_tuples_fetched",
+    "tup_inserted": "pg_stat_get_db_tuples_inserted",
+    "tup_updated": "pg_stat_get_db_tuples_updated",
+    "tup_deleted": "pg_stat_get_db_tuples_deleted",
+    "temp_files": "pg_stat_get_db_temp_files",
+    "temp_bytes": "pg_stat_get_db_temp_bytes",
+    "deadlocks": "pg_stat_get_db_deadlocks",
+    "blk_read_time": "pg_stat_get_db_blk_read_time",
+    "blk_write_time": "pg_stat_get_db_blk_write_time",
+}
+_SUMMED_COUNTERS_SQL = ", ".join(f"SUM({column}) AS {column}" for column in _GREENPLUM_DATABASE_COUNTERS)
+_MEASURED_COUNTERS_SQL = ", ".join(f"{function}(database.oid) AS {column}" for column, function in _GREENPLUM_DATABASE_COUNTERS.items())
+_GREENPLUM_DATABASE_STATS_SQL = f"""(
+            SELECT
+                coordinator.datname, coordinator.numbackends, coordinator.xact_commit, coordinator.xact_rollback, coordinator.stats_reset,
+                total.blks_hit, total.blks_fetched - total.blks_hit AS blks_read,
+                {", ".join(f"total.{column}" for column in _GREENPLUM_DATABASE_COUNTERS if not column.startswith("blks_"))}
+            FROM pg_catalog.pg_stat_database AS coordinator
+            CROSS JOIN (
+                SELECT {_SUMMED_COUNTERS_SQL}
+                FROM (
+                    SELECT {_MEASURED_COUNTERS_SQL}, random() AS keep_on_segment
+                    FROM gp_dist_random('pg_catalog.pg_database') AS database
+                    WHERE database.datname = current_database()
+                    UNION ALL
+                    SELECT {_MEASURED_COUNTERS_SQL}, 0 AS keep_on_segment
+                    FROM pg_catalog.pg_database AS database
+                    WHERE database.datname = current_database()
+                ) AS measured
+            ) AS total
+            WHERE coordinator.datname = current_database()
+        )"""
+
+
+def database_stats_source(server):
+    """Счётчики базы для FROM: pg_stat_database, а для Greenplum — вместе с сегментами (только текущая база)."""
+    return _GREENPLUM_DATABASE_STATS_SQL if server.is_greenplum else "pg_catalog.pg_stat_database"
+
+
 def client_connections_sql(server):
     """Число подключений клиентов: служебные процессы сервера не занимают места из max_connections."""
     if server.version_num < 100000:
@@ -236,28 +308,76 @@ def partitions_sql(server):
 
 
 def relation_totals_ctes(server):
-    """CTE relation_totals: одна строка с размерами индексов, временных таблиц и материализованных представлений."""
+    """CTE relation_totals: одна строка с размерами индексов, временных таблиц и материализованных представлений.
+
+    Размеры обычных таблиц здесь не нужны, а их подсчёт на тысячах партиций занимал бы почти всё время.
+    """
+    locked = ", ".join(str(relid) for relid in server.locked_relations) or "0"
+    source = "gp_dist_random('pg_catalog.pg_class')" if server.is_greenplum else "pg_catalog.pg_class"
     return f"""
-        WITH relations AS (
+        WITH candidates AS (
             SELECT
-                table_class.oid AS relid,
-                table_class.relkind,
-                table_class.relpersistence = 't' OR namespace.nspname LIKE 'pg_temp_%%' AS is_temporary
-            FROM pg_catalog.pg_class AS table_class
+                class.oid AS relid,
+                class.relkind,
+                class.relpersistence = 't' OR namespace.nspname LIKE 'pg_temp_%%' AS is_temporary,
+                class.oid IN ({locked}) OR COALESCE(index_info.indrelid IN ({locked}), FALSE) AS is_locked,
+                class.relpages
+            FROM pg_catalog.pg_class AS class
             JOIN pg_catalog.pg_namespace AS namespace
-                ON namespace.oid = table_class.relnamespace
-            WHERE table_class.relkind IN ('r', 'm')
+                ON namespace.oid = class.relnamespace
+            LEFT JOIN pg_catalog.pg_index AS index_info
+                ON index_info.indexrelid = class.oid
+            WHERE class.relkind IN ('r', 'm', 'i')
+              AND (class.relkind <> 'r' OR class.relpersistence = 't')
               AND namespace.nspname NOT IN {EXCLUDED_SYSTEM_SCHEMAS_SQL}
               AND namespace.nspname NOT LIKE 'pg_toast%%'
+              AND namespace.nspname <> 'pg_aoseg'
         ),
-        sizes AS ({relation_sizes_sql(server, "relations")}
+        measured AS (
+            SELECT relid, SUM(size_bytes)::bigint AS size_bytes
+            FROM (
+                SELECT class.oid AS relid, pg_total_relation_size(class.oid) AS size_bytes, random() AS keep_on_segment
+                FROM {source} AS class
+                WHERE class.oid >= 16384
+                  AND class.relkind IN ('r', 'm', 'i')
+                  AND (class.relkind <> 'r' OR class.relpersistence = 't')
+                  -- Индексы TOAST в сумму не входят, а у заблокированной таблицы они тоже заблокированы.
+                  AND class.relnamespace NOT IN (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname LIKE 'pg_toast%%')
+                  AND class.oid NOT IN ({locked})
+                  AND class.oid NOT IN (SELECT indexrelid FROM pg_catalog.pg_index WHERE indrelid IN ({locked}))
+            ) AS sizes
+            GROUP BY relid
         ),
         relation_totals AS (
             SELECT
-                COALESCE(SUM(sizes.index_bytes), 0)::bigint AS index_bytes,
-                COALESCE(SUM(CASE WHEN relations.is_temporary THEN sizes.total_bytes END), 0)::bigint AS temp_bytes,
-                COALESCE(SUM(CASE WHEN relations.relkind = 'm' THEN sizes.total_bytes END), 0)::bigint AS materialized_bytes
-            FROM relations
-            JOIN sizes
-                ON sizes.relid = relations.relid
+                COALESCE(SUM(CASE WHEN candidates.relkind = 'i' THEN COALESCE(measured.size_bytes, 0) + locked_bytes END), 0)::bigint AS index_bytes,
+                COALESCE(SUM(CASE WHEN candidates.is_temporary AND candidates.relkind <> 'i' THEN COALESCE(measured.size_bytes, 0) + locked_bytes END), 0)::bigint AS temp_bytes,
+                COALESCE(SUM(CASE WHEN candidates.relkind = 'm' THEN COALESCE(measured.size_bytes, 0) + locked_bytes END), 0)::bigint AS materialized_bytes
+            FROM (
+                -- Размер заблокированной таблицы узнать нельзя, поэтому берётся оценка из каталога: сама таблица, TOAST и индексы.
+                SELECT candidates.*, CASE WHEN is_locked THEN (relpages + CASE WHEN relkind = 'i' THEN 0 ELSE COALESCE(related_pages, 0) END)::bigint * current_setting('block_size')::int ELSE 0 END AS locked_bytes
+                FROM candidates
+                LEFT JOIN (
+                    SELECT owner_relid, SUM(relpages) AS related_pages
+                    FROM (
+                        SELECT owner.oid AS owner_relid, toast.relpages
+                        FROM pg_catalog.pg_class AS owner
+                        JOIN pg_catalog.pg_class AS toast
+                            ON toast.oid = owner.reltoastrelid
+                        WHERE owner.oid IN ({locked})
+                        UNION ALL
+                        SELECT owner.oid, index_class.relpages
+                        FROM pg_catalog.pg_class AS owner
+                        JOIN pg_catalog.pg_index AS index_info
+                            ON index_info.indrelid = owner.oid
+                        JOIN pg_catalog.pg_class AS index_class
+                            ON index_class.oid = index_info.indexrelid
+                        WHERE owner.oid IN ({locked})
+                    ) AS parts
+                    GROUP BY owner_relid
+                ) AS related
+                    ON related.owner_relid = candidates.relid
+            ) AS candidates
+            LEFT JOIN measured
+                ON measured.relid = candidates.relid
         )"""

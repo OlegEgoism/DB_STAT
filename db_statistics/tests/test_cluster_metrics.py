@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from django.test import SimpleTestCase
 
 from db_statistics.queries import performance_sql
-from db_statistics.views.data import _distribution_metrics
+from db_statistics.views.distribution import _distribution_metrics
 from db_statistics.views.infrastructure import _segments_health, _segments_metrics
 
 

@@ -21,6 +21,8 @@ DB STAT is a web application for monitoring and diagnosing PostgreSQL, Greenplum
 
 - Active queries, sessions and locks; cancelling a query and terminating a session (administrators only).
 - Sizes of databases, schemas and tables, temporary and TOAST tables.
+- Server health: checks, metric history and notifications about critical problems.
+- Heavy queries, unused and duplicate indexes; resources and spill files of Greenplum and Greengage.
 - VACUUM and ANALYZE in the background; PDF report for a connection in Russian or English.
 - Audit log; the roles "Administrator" and "Analyst".
 
